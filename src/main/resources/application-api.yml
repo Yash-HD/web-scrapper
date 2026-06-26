@@ -1,0 +1,10 @@
+# API profile — serves REST endpoints, publishes seed messages, does NOT consume crawl jobs
+server:
+  port: 8080
+
+# Disable RabbitMQ listener containers in API mode (API only publishes, never consumes)
+spring:
+  rabbitmq:
+    listener:
+      simple:
+        auto-startup: false

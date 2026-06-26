@@ -1,0 +1,53 @@
+# === Maven ===
+target/
+!.mvn/wrapper/maven-wrapper.jar
+!**/src/main/**/target/
+!**/src/test/**/target/
+
+# === Java ===
+*.class
+*.jar
+*.war
+*.ear
+*.logs
+*.log
+hs_err_pid*
+
+# === IDE ===
+# IntelliJ
+.idea/
+*.iml
+*.iws
+*.ipr
+out/
+
+# Eclipse
+.classpath
+.project
+.settings/
+bin/
+
+# VS Code
+.vscode/
+.factorypath
+
+# === OS ===
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# === Spring Boot ===
+application-local.yml
+application-local.properties
+
+# === Docker ===
+# Don't ignore Dockerfile or docker-compose.yml, but ignore data volumes
+docker-data/
+mongo-data/
+redis-data/
+
+# === Misc ===
+*.swp
+*.swo
+*~
+.env

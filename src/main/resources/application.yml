@@ -1,0 +1,48 @@
+spring:
+  application:
+    name: web-crawler
+
+  # MongoDB
+  data:
+    mongodb:
+      uri: mongodb://mongodb:27017/webcrawler
+
+  # Redis
+  redis:
+    host: redis
+    port: 6379
+
+  # RabbitMQ
+  rabbitmq:
+    host: rabbitmq
+    port: 5672
+    username: guest
+    password: guest
+
+  # Jackson
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+
+# Crawl defaults (can be overridden per crawl session via POST /crawl/start)
+crawler:
+  defaults:
+    max-depth: 2
+    max-pages: 500
+    thread-pool-size: 10
+    fetch-timeout-ms: 5000
+    max-retries: 3
+    rate-limit-per-domain: 5  # requests per second
+
+# RabbitMQ queue/exchange names
+messaging:
+  queue-name: crawl-queue
+  exchange-name: crawl-exchange
+  routing-key: crawl
+
+# Logging
+logging:
+  level:
+    com.yash.crawler: INFO
+  pattern:
+    console: "%d{HH:mm:ss.SSS} [%thread] [%X{workerId}] %-5level %logger{36} - %msg%n"

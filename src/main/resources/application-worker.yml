@@ -1,0 +1,11 @@
+# Worker profile — consumes crawl jobs, does NOT serve REST endpoints
+spring:
+  main:
+    web-application-type: none
+  rabbitmq:
+    listener:
+      simple:
+        auto-startup: true
+        prefetch: 10  # match thread pool size to avoid hoarding messages
+        concurrency: 1  # single consumer thread; work fanned out to ExecutorService
+        acknowledge-mode: manual
