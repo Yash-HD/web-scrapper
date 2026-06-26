@@ -46,7 +46,7 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: api
       SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/webcrawler
-      SPRING_REDIS_HOST: redis
+      SPRING_DATA_REDIS_HOST: redis
       SPRING_RABBITMQ_HOST: rabbitmq
     depends_on:
       rabbitmq:
@@ -61,7 +61,7 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: worker
       SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/webcrawler
-      SPRING_REDIS_HOST: redis
+      SPRING_DATA_REDIS_HOST: redis
       SPRING_RABBITMQ_HOST: rabbitmq
     depends_on:
       rabbitmq:
@@ -76,7 +76,7 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: worker
       SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/webcrawler
-      SPRING_REDIS_HOST: redis
+      SPRING_DATA_REDIS_HOST: redis
       SPRING_RABBITMQ_HOST: rabbitmq
     depends_on:
       rabbitmq:
@@ -91,7 +91,7 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: worker
       SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/webcrawler
-      SPRING_REDIS_HOST: redis
+      SPRING_DATA_REDIS_HOST: redis
       SPRING_RABBITMQ_HOST: rabbitmq
     depends_on:
       rabbitmq:
