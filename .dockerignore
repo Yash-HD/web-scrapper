@@ -1,0 +1,30 @@
+# Git
+.git
+.gitignore
+
+# Build output
+target/
+
+# IDE files
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+.settings/
+.classpath
+.project
+
+# Documentation (not needed in Docker image)
+*.md
+LICENSE
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Docker
+docker-compose.yml
+docker-data/
+mongo-data/
+redis-data/
