@@ -24,6 +24,7 @@ LICENSE
 Thumbs.db
 
 # Docker
+monitoring/
 docker-compose.yml
 docker-data/
 mongo-data/
