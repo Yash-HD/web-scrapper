@@ -16,6 +16,7 @@ import org.springframework.data.mongodb.core.index.TextIndexDefinition;
  * - Text index on title (weight 3) and content (weight 1) for search ranking
  * - Unique index on url for belt-and-suspenders dedup
  * - Index on urlHash for fast lookups
+ * - Index on pageRank to list the top pages
  */
 @Configuration
 public class MongoConfig {
@@ -42,6 +43,10 @@ public class MongoConfig {
             // Index on urlHash for fast lookups
             mongoTemplate.indexOps("pages").ensureIndex(
                     new Index().on("urlHash", Sort.Direction.ASC)
+            );
+
+            mongoTemplate.indexOps("pages").ensureIndex(
+                    new Index().on("pageRank", Sort.Direction.DESC)
             );
 
             log.info("MongoDB indexes ensured successfully");

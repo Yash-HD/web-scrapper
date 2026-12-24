@@ -163,7 +163,7 @@ public class CrawlSessionService {
                 RedisScripts.FINISH_URL,
                 List.of(CrawlKeys.done(crawlId), CrawlKeys.pending(crawlId), CrawlKeys.reserved(crawlId),
                         CrawlKeys.stats(crawlId), CrawlKeys.workers(crawlId), CrawlKeys.recent(crawlId),
-                        CrawlKeys.config(crawlId)),
+                        CrawlKeys.config(crawlId), CrawlKeys.INDEX_VERSION),
                 UrlNormalizer.hash(url), outcome.name(), workerId, recentJson, Instant.now().toString(),
                 String.valueOf(RECENT_PAGES), String.valueOf(SESSION_TTL.toSeconds()));
     }

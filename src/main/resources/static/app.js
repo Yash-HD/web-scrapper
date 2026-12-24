@@ -3,6 +3,7 @@
 
 const POLL_RUNNING_MS = 1000;
 const POLL_IDLE_MS = 3000;
+const TOP_PAGES_MS = 10000;
 const STATE_LABELS = { RUNNING: 'Running', COMPLETED: 'Finished', STOPPED: 'Stopped', IDLE: 'No crawl yet' };
 
 const $ = id => document.getElementById(id);
@@ -127,6 +128,28 @@ function renderRecent(pages) {
     element('div', { className: 'meta', textContent: `${page.workerId}, depth ${page.depth}` })));
 }
 
+async function pollTopPages() {
+  try {
+    const pages = await api('/search/top?limit=5');
+    renderIfChanged($('top'), pages, renderTopPages);
+    $('no-top').hidden = pages.length > 0;
+  } catch {
+    // The status poll already reports that the API can't be reached
+  }
+  setTimeout(pollTopPages, TOP_PAGES_MS);
+}
+
+function renderTopPages(pages) {
+  return pages.map(page => element('li', {},
+    pageLink(page),
+    element('div', { className: 'meta', textContent: `${page.domain}, ${describePageRank(page.pageRank)}` })));
+}
+
+/** PageRank is stored as a multiple of the average page. */
+function describePageRank(pageRank) {
+  return pageRank == null ? 'PageRank not calculated yet' : `PageRank ${pageRank.toFixed(1)}× average`;
+}
+
 // --- Actions ---
 
 $('start-form').addEventListener('submit', async event => {
@@ -169,13 +192,19 @@ $('stop').addEventListener('click', async () => {
   }
 });
 
-$('search-form').addEventListener('submit', async event => {
+$('search-form').addEventListener('submit', event => {
   event.preventDefault();
-  const query = event.target.q.value.trim();
+  search();
+});
+$('search-form').ranking.addEventListener('change', search);
+
+async function search() {
+  const query = $('search-form').q.value.trim();
+  const ranking = $('search-form').ranking.value;
   if (!query) return;
   setText('search-status', 'Searching…');
   try {
-    const { results } = await api(`/search?q=${encodeURIComponent(query)}&limit=20`);
+    const { results } = await api(`/search?q=${encodeURIComponent(query)}&ranking=${ranking}&limit=20`);
     setText('search-status', results.length
       ? `${results.length} result${results.length === 1 ? '' : 's'}, best match first`
       : `No indexed page mentions "${query}".`);
@@ -184,13 +213,16 @@ $('search-form').addEventListener('submit', async event => {
     $('results').replaceChildren();
     setText('search-status', error.message);
   }
-});
+}
 
 function renderResult(result, query) {
   return element('li', {},
     pageLink(result),
     element('p', {}, ...highlight(result.snippet, query)),
-    element('div', { className: 'meta', textContent: `${result.url} (score ${result.score.toFixed(2)})` }));
+    element('div', {
+      className: 'meta',
+      textContent: `${result.url} (relevance ${result.textScore.toFixed(2)}, ${describePageRank(result.pageRank)})`,
+    }));
 }
 
 /** Splits text into plain strings and <mark> elements around the search terms. */
@@ -239,3 +271,4 @@ function renderIfChanged(container, data, render) {
 }
 
 poll();
+pollTopPages();

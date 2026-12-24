@@ -1,15 +1,14 @@
 package com.yash.crawler.service;
 
-import com.yash.crawler.model.Page;
-import com.yash.crawler.repository.PageRepository;
+import com.yash.crawler.model.Ranking;
+import com.yash.crawler.model.SearchHit;
+import com.yash.crawler.model.TopPage;
+import com.yash.crawler.repository.PageStore;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
-import org.springframework.data.mongodb.core.query.TextCriteria;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -21,7 +20,7 @@ import java.util.Map;
 
 /**
  * Search service — queries MongoDB's text index over the pages collection.
- * Results are sorted by textScore (title matches weighted 3x body matches).
+ * Results are sorted by text relevance (title matches weighted 3x body matches) and PageRank.
  *
  * Features:
  * - Snippet generation: extracts a ~200 character window around the first query term match
@@ -35,14 +34,14 @@ public class SearchService {
     private static final Duration CACHE_TTL = Duration.ofSeconds(60);
     private static final int SNIPPET_LENGTH = 200;
 
-    private final PageRepository pageRepository;
+    private final PageStore pageStore;
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
 
-    public SearchService(PageRepository pageRepository,
+    public SearchService(PageStore pageStore,
                          StringRedisTemplate redisTemplate,
                          ObjectMapper objectMapper) {
-        this.pageRepository = pageRepository;
+        this.pageStore = pageStore;
         this.redisTemplate = redisTemplate;
         this.objectMapper = objectMapper;
     }
@@ -50,17 +49,18 @@ public class SearchService {
     /**
      * Searches indexed pages using MongoDB text search.
      *
-     * @param query the search query string
-     * @param limit max number of results to return
-     * @return list of search result maps with url, title, snippet, score, domain
+     * @param query   the search query string
+     * @param ranking whether PageRank influences the order
+     * @param limit   max number of results to return
+     * @return list of search result maps with url, title, snippet, score, textScore, pageRank, domain
      */
-    public List<Map<String, Object>> search(String query, int limit) {
+    public List<Map<String, Object>> search(String query, Ranking ranking, int limit) {
         if (query == null || query.isBlank()) {
             return List.of();
         }
 
         String normalizedQuery = query.trim().toLowerCase();
-        String cacheKey = CACHE_KEY_PREFIX + limit + ":" + normalizedQuery;
+        String cacheKey = CACHE_KEY_PREFIX + ranking + ":" + limit + ":" + normalizedQuery;
 
         // Check Redis cache first
         String cached = redisTemplate.opsForValue().get(cacheKey);
@@ -73,23 +73,21 @@ public class SearchService {
             }
         }
 
-        // Query MongoDB text index
-        TextCriteria criteria = TextCriteria.forDefaultLanguage().matching(query);
-        PageRequest pageRequest = PageRequest.of(0, limit, Sort.by(Sort.Direction.DESC, "score"));
-
-        List<Page> pages = pageRepository.findAllBy(criteria, pageRequest);
+        List<SearchHit> hits = pageStore.search(query, ranking, limit);
 
         // Transform results with snippets
         List<Map<String, Object>> results = new ArrayList<>();
-        for (Page page : pages) {
+        for (SearchHit hit : hits) {
             Map<String, Object> result = new HashMap<>();
-            result.put("url", page.getUrl());
-            result.put("title", page.getTitle());
-            result.put("snippet", generateSnippet(page.getContent(), query));
-            result.put("score", page.getScore());
-            result.put("domain", page.getDomain());
-            result.put("depth", page.getDepth());
-            result.put("crawledAt", page.getCrawledAt() != null ? page.getCrawledAt().toString() : null);
+            result.put("url", hit.url());
+            result.put("title", hit.title());
+            result.put("snippet", generateSnippet(hit.content(), query));
+            result.put("score", hit.score());
+            result.put("textScore", hit.textScore());
+            result.put("pageRank", hit.pageRank());
+            result.put("domain", hit.domain());
+            result.put("depth", hit.depth());
+            result.put("crawledAt", hit.crawledAt() != null ? hit.crawledAt().toString() : null);
             results.add(result);
         }
 
@@ -103,6 +101,11 @@ public class SearchService {
         }
 
         return results;
+    }
+
+    /** Returns the pages with the highest PageRank. */
+    public List<TopPage> topPages(int limit) {
+        return pageStore.topPages(limit);
     }
 
     /**

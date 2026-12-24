@@ -7,6 +7,11 @@ package com.yash.crawler.service;
 final class CrawlKeys {
 
     static final String LATEST = "crawl:latest";
+    /** Counts every indexed page, to notice that PageRank is out of date. */
+    static final String INDEX_VERSION = "pagerank:index-version";
+    /** The INDEX_VERSION that PageRank was last calculated for. */
+    static final String RANKED_VERSION = "pagerank:ranked-version";
+    static final String PAGERANK_LOCK = "pagerank:lock";
     static final String WORKER_HEARTBEATS = "crawl:worker-heartbeats";
 
     private CrawlKeys() {

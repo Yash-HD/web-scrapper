@@ -67,16 +67,24 @@
     </section>
 
     <div class="columns">
-      <section aria-labelledby="workers-heading">
-        <h2 id="workers-heading">Workers</h2>
-        <table class="workers">
-          <thead>
-            <tr><th scope="col">Worker</th><th scope="col">Status</th><th scope="col" colspan="2">Pages indexed</th></tr>
-          </thead>
-          <tbody id="workers"></tbody>
-        </table>
-        <p id="no-workers" class="muted" hidden>No workers are running.</p>
-      </section>
+      <div class="stack">
+        <section aria-labelledby="workers-heading">
+          <h2 id="workers-heading">Workers</h2>
+          <table class="workers">
+            <thead>
+              <tr><th scope="col">Worker</th><th scope="col">Status</th><th scope="col" colspan="2">Pages indexed</th></tr>
+            </thead>
+            <tbody id="workers"></tbody>
+          </table>
+          <p id="no-workers" class="muted" hidden>No workers are running.</p>
+        </section>
+
+        <section aria-labelledby="top-heading">
+          <h2 id="top-heading">Most important pages</h2>
+          <ol id="top" class="pages"></ol>
+          <p id="no-top" class="muted">PageRank is calculated shortly after a crawl ends.</p>
+        </section>
+      </div>
 
       <section aria-labelledby="recent-heading">
         <h2 id="recent-heading">Latest pages</h2>
@@ -89,6 +97,10 @@
       <h2 id="search-heading">Search indexed pages</h2>
       <form id="search-form" class="search-form" role="search">
         <input name="q" type="search" aria-label="Search terms" placeholder="Search titles and text" required>
+        <select name="ranking" aria-label="Order results by">
+          <option value="pagerank">Relevance and PageRank</option>
+          <option value="text">Relevance only</option>
+        </select>
         <button type="submit" class="primary">Search</button>
       </form>
       <p id="search-status" class="muted" role="status"></p>

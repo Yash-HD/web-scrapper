@@ -4,7 +4,6 @@ import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.index.TextIndexed;
 import org.springframework.data.mongodb.core.mapping.Document;
-import org.springframework.data.mongodb.core.mapping.TextScore;
 
 import java.time.Instant;
 
@@ -39,8 +38,8 @@ public class Page {
 
     private int outboundLinkCount;
 
-    @TextScore
-    private Float score;
+    /** Importance as a multiple of the average page. Null until it is first calculated. */
+    private Double pageRank;
 
     public Page() {
     }
@@ -131,12 +130,12 @@ public class Page {
         this.outboundLinkCount = outboundLinkCount;
     }
 
-    public Float getScore() {
-        return score;
+    public Double getPageRank() {
+        return pageRank;
     }
 
-    public void setScore(Float score) {
-        this.score = score;
+    public void setPageRank(Double pageRank) {
+        this.pageRank = pageRank;
     }
 
     @Override

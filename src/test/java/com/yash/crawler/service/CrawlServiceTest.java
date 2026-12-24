@@ -4,10 +4,13 @@ import com.yash.crawler.messaging.CrawlMessagePublisher;
 import com.yash.crawler.model.CrawlConfig;
 import com.yash.crawler.model.CrawlMessage;
 import com.yash.crawler.model.Page;
+import com.yash.crawler.repository.LinkGraphStore;
 import com.yash.crawler.repository.PageStore;
 import com.yash.crawler.service.CrawlService.Result;
 import com.yash.crawler.service.CrawlSessionService.Outcome;
 import com.yash.crawler.service.DeduplicationService.Claim;
+import com.yash.crawler.util.UrlNormalizer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -48,13 +51,17 @@ class CrawlServiceTest {
     private CrawlMessagePublisher messagePublisher;
     @Mock
     private PageStore pageStore;
+    @Mock
+    private LinkGraphStore linkGraphStore;
 
+    private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     private CrawlService crawlService;
 
     @BeforeEach
     void setUp() throws Exception {
         crawlService = new CrawlService(deduplicationService, robotsService, pageFetcherService,
-                rateLimiterService, sessionService, messagePublisher, pageStore, new WorkerIdentity("worker-1"));
+                rateLimiterService, sessionService, messagePublisher, pageStore, linkGraphStore,
+                new WorkerIdentity("worker-1"), new CrawlMetrics(meterRegistry));
 
         CrawlConfig config = new CrawlConfig(List.of(URL), 2, List.of("example.com"), 100);
         lenient().when(sessionService.findConfig(CRAWL)).thenReturn(Optional.of(config));
@@ -164,20 +171,26 @@ class CrawlServiceTest {
 
         assertEquals(Result.FINISHED, process(URL, 0));
 
-        InOrder order = inOrder(pageStore, messagePublisher, sessionService);
-        order.verify(pageStore).saveOrReplace(any(Page.class));
+        InOrder order = inOrder(pageStore, linkGraphStore, messagePublisher, sessionService);
+        order.verify(pageStore).save(any(Page.class));
+        // Links to other sites aren't crawled, but they do count for PageRank
+        order.verify(linkGraphStore).saveLinks(UrlNormalizer.hash(URL), List.of(
+                UrlNormalizer.hash("https://example.com/a"),
+                UrlNormalizer.hash("https://example.com/b"),
+                UrlNormalizer.hash("https://other.com/c")));
         order.verify(messagePublisher).publish(argThat(messages ->
                 messages.stream().map(CrawlMessage::getUrl).toList()
                         .equals(List.of("https://example.com/a", "https://example.com/b"))
                         && messages.stream().allMatch(m -> m.getDepth() == 1)));
         order.verify(sessionService).finishIndexed(eq(CRAWL), any(Page.class), anyString());
+        assertEquals(1, meterRegistry.get("crawler.urls").tag("outcome", "indexed").counter().count());
     }
 
     @Test
     @DisplayName("If a step fails, the URL is not marked done and its claim is released")
     void failureLeavesUrlUnfinished() throws Exception {
         fetchReturnsLinks();
-        doThrow(new IllegalStateException("boom")).when(pageStore).saveOrReplace(any());
+        doThrow(new IllegalStateException("boom")).when(pageStore).save(any());
 
         assertThrows(IllegalStateException.class, () -> process(URL, 0));
 
@@ -203,7 +216,7 @@ class CrawlServiceTest {
 
         assertEquals(Result.FINISHED, process(URL, 2));
 
-        verify(pageStore).saveOrReplace(any(Page.class));
+        verify(pageStore).save(any(Page.class));
         verifyNoInteractions(messagePublisher);
     }
 

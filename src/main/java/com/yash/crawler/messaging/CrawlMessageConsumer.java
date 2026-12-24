@@ -2,6 +2,7 @@ package com.yash.crawler.messaging;
 
 import com.rabbitmq.client.Channel;
 import com.yash.crawler.model.CrawlMessage;
+import com.yash.crawler.service.CrawlMetrics;
 import com.yash.crawler.service.CrawlService;
 import com.yash.crawler.service.CrawlSessionService;
 import com.yash.crawler.service.CrawlSessionService.Outcome;
@@ -41,6 +42,7 @@ public class CrawlMessageConsumer {
     private final CrawlMessagePublisher publisher;
     private final ExecutorService executorService;
     private final WorkerIdentity workerIdentity;
+    private final CrawlMetrics metrics;
     private final int maxAttempts;
 
     public CrawlMessageConsumer(CrawlService crawlService,
@@ -48,12 +50,14 @@ public class CrawlMessageConsumer {
                                 CrawlMessagePublisher publisher,
                                 ExecutorService executorService,
                                 WorkerIdentity workerIdentity,
+                                CrawlMetrics metrics,
                                 @Value("${messaging.max-attempts}") int maxAttempts) {
         this.crawlService = crawlService;
         this.sessionService = sessionService;
         this.publisher = publisher;
         this.executorService = executorService;
         this.workerIdentity = workerIdentity;
+        this.metrics = metrics;
         this.maxAttempts = maxAttempts;
     }
 
@@ -80,7 +84,7 @@ public class CrawlMessageConsumer {
     void handle(CrawlMessage message, boolean redelivered) {
         try {
             if (crawlService.processCrawlJob(message, redelivered) == CrawlService.Result.RETRY_LATER) {
-                publisher.publishForRetry(message.retry(false));
+                retryLater(message.retry(false));
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -95,19 +99,25 @@ public class CrawlMessageConsumer {
             // Redis, MongoDB or RabbitMQ is unavailable. That is not the message's fault,
             // so wait for as long as it takes without using up an attempt.
             log.warn("Service unavailable, retrying {} later: {}", message, e.getMessage());
-            publisher.publishForRetry(message.retry(false));
+            retryLater(message.retry(false));
             return;
         }
 
         CrawlMessage failed = message.retry(true);
         if (failed.getFailedAttempts() < maxAttempts) {
             log.warn("Attempt {}/{} failed for {}", failed.getFailedAttempts(), maxAttempts, message, e);
-            publisher.publishForRetry(failed);
+            retryLater(failed);
         } else {
             log.error("Giving up after {} attempts, moving to the dead-letter queue: {}", maxAttempts, message, e);
             publisher.publishToDeadLetterQueue(failed);
+            metrics.messageDeadLettered();
             sessionService.finishWithoutPage(message.getCrawlId(), message.getUrl(), Outcome.FAILED);
         }
+    }
+
+    private void retryLater(CrawlMessage message) {
+        publisher.publishForRetry(message);
+        metrics.messageRetried();
     }
 
     private static boolean isInfrastructureProblem(Exception e) {

@@ -4,12 +4,15 @@ import com.yash.crawler.messaging.CrawlMessagePublisher;
 import com.yash.crawler.model.CrawlConfig;
 import com.yash.crawler.model.CrawlMessage;
 import com.yash.crawler.model.Page;
+import com.yash.crawler.repository.LinkGraphStore;
 import com.yash.crawler.repository.PageStore;
 import com.yash.crawler.service.CrawlSessionService.Outcome;
 import com.yash.crawler.service.DeduplicationService.Claim;
 import com.yash.crawler.util.UrlNormalizer;
+import io.micrometer.core.instrument.Timer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -27,7 +30,7 @@ import java.util.UUID;
  * 4. Check the website's robots.txt
  * 5. Wait for the domain's rate limit
  * 6. Fetch the page
- * 7. Save it to MongoDB
+ * 7. Save it and its links to MongoDB
  * 8. Queue its links
  * 9. Mark the URL as done
  *
@@ -36,6 +39,7 @@ import java.util.UUID;
  * repeated without creating duplicates.
  */
 @Service
+@Profile("worker")
 public class CrawlService {
 
     private static final Logger log = LoggerFactory.getLogger(CrawlService.class);
@@ -54,7 +58,9 @@ public class CrawlService {
     private final CrawlSessionService sessionService;
     private final CrawlMessagePublisher messagePublisher;
     private final PageStore pageStore;
+    private final LinkGraphStore linkGraphStore;
     private final WorkerIdentity workerIdentity;
+    private final CrawlMetrics metrics;
 
     public CrawlService(DeduplicationService deduplicationService,
                         RobotsService robotsService,
@@ -63,7 +69,9 @@ public class CrawlService {
                         CrawlSessionService sessionService,
                         CrawlMessagePublisher messagePublisher,
                         PageStore pageStore,
-                        WorkerIdentity workerIdentity) {
+                        LinkGraphStore linkGraphStore,
+                        WorkerIdentity workerIdentity,
+                        CrawlMetrics metrics) {
         this.deduplicationService = deduplicationService;
         this.robotsService = robotsService;
         this.pageFetcherService = pageFetcherService;
@@ -71,7 +79,9 @@ public class CrawlService {
         this.sessionService = sessionService;
         this.messagePublisher = messagePublisher;
         this.pageStore = pageStore;
+        this.linkGraphStore = linkGraphStore;
         this.workerIdentity = workerIdentity;
+        this.metrics = metrics;
     }
 
     /**
@@ -89,7 +99,7 @@ public class CrawlService {
             return Result.FINISHED;
         }
         if (sessionService.isStopped(crawlId)) {
-            sessionService.finishWithoutPage(crawlId, url, Outcome.SKIPPED);
+            finishWithoutPage(crawlId, url, Outcome.SKIPPED);
             return Result.FINISHED;
         }
 
@@ -117,12 +127,12 @@ public class CrawlService {
 
         if (depth > config.getMaxDepth() || !config.allowsDomain(domain)) {
             log.info("Skipping (outside crawl limits): {}", url);
-            sessionService.finishWithoutPage(crawlId, url, Outcome.SKIPPED);
+            finishWithoutPage(crawlId, url, Outcome.SKIPPED);
             return Result.FINISHED;
         }
         if (!sessionService.reservePage(crawlId, url, config.getMaxPages())) {
             log.debug("Skipping (page cap reached): {}", url);
-            sessionService.finishWithoutPage(crawlId, url, Outcome.SKIPPED);
+            finishWithoutPage(crawlId, url, Outcome.SKIPPED);
             return Result.FINISHED;
         }
 
@@ -130,31 +140,57 @@ public class CrawlService {
         try {
             if (!robotsService.isAllowed(url)) {
                 log.info("Skipping (blocked by robots.txt): {}", url);
-                sessionService.finishWithoutPage(crawlId, url, Outcome.BLOCKED);
+                finishWithoutPage(crawlId, url, Outcome.BLOCKED);
                 return Result.FINISHED;
             }
-            if (!rateLimiterService.acquirePermit(domain)) {
+            if (!waitForRateLimit(domain)) {
                 log.info("Rate limit for {} is busy, retrying later: {}", domain, url);
                 return Result.RETRY_LATER;
             }
-            fetched = pageFetcherService.fetch(url);
+            fetched = fetch(url);
         } catch (IOException e) {
             log.warn("Could not fetch {}: {}", url, e.getMessage());
-            sessionService.finishWithoutPage(crawlId, url, Outcome.FAILED);
+            finishWithoutPage(crawlId, url, Outcome.FAILED);
             return Result.FINISHED;
         }
 
+        List<String> links = fetched.outboundLinks().stream().map(UrlNormalizer::normalize).distinct().toList();
         Page page = new Page(url, UrlNormalizer.hash(url), fetched.title(), fetched.textContent(),
-                domain, depth, Instant.now(), fetched.outboundLinks().size());
-        pageStore.saveOrReplace(page);
+                domain, depth, Instant.now(), links.size());
+        pageStore.save(page);
+        linkGraphStore.saveLinks(page.getUrlHash(), links.stream().map(UrlNormalizer::hash).distinct().toList());
 
         int queued = depth < config.getMaxDepth()
-                ? queueLinks(crawlId, config, url, depth, fetched.outboundLinks(), redelivered)
+                ? queueLinks(crawlId, config, url, depth, links, redelivered)
                 : 0;
 
         sessionService.finishIndexed(crawlId, page, workerIdentity.id());
+        metrics.urlFinished(Outcome.INDEXED);
         log.info("Indexed {} (depth={}, title='{}', queued {} links)", url, depth, fetched.title(), queued);
         return Result.FINISHED;
+    }
+
+    private void finishWithoutPage(String crawlId, String url, Outcome outcome) {
+        sessionService.finishWithoutPage(crawlId, url, outcome);
+        metrics.urlFinished(outcome);
+    }
+
+    private boolean waitForRateLimit(String domain) throws InterruptedException {
+        Timer.Sample sample = metrics.startTimer();
+        try {
+            return rateLimiterService.acquirePermit(domain);
+        } finally {
+            metrics.waitedForRateLimit(sample);
+        }
+    }
+
+    private PageFetcherService.FetchResult fetch(String url) throws IOException {
+        Timer.Sample sample = metrics.startTimer();
+        try {
+            return pageFetcherService.fetch(url);
+        } finally {
+            metrics.fetched(sample);
+        }
     }
 
     private int queueLinks(String crawlId, CrawlConfig config, String parentUrl, int parentDepth,
@@ -163,9 +199,7 @@ public class CrawlService {
             return 0;
         }
         List<String> candidates = links.stream()
-                .map(UrlNormalizer::normalize)
                 .filter(link -> config.allowsDomain(UrlNormalizer.extractDomain(link)))
-                .distinct()
                 .toList();
 
         List<CrawlMessage> messages = sessionService.addPending(crawlId, candidates, redelivered).stream()

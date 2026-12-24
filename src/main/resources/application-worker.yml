@@ -1,7 +1,13 @@
-# Worker profile — consumes crawl jobs, does NOT serve REST endpoints
+# Worker profile — consumes crawl jobs. Its web server only offers /actuator, for Prometheus:
+# the REST controllers are limited to the api profile, and the dashboard files are switched off.
 spring:
-  main:
-    web-application-type: none
+  web:
+    resources:
+      add-mappings: false
+  task:
+    scheduling:
+      pool:
+        size: 2  # so that a long PageRank calculation can't delay the heartbeat
   rabbitmq:
     listener:
       simple:

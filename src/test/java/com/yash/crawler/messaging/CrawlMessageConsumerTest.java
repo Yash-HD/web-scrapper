@@ -1,11 +1,13 @@
 package com.yash.crawler.messaging;
 
 import com.yash.crawler.model.CrawlMessage;
+import com.yash.crawler.service.CrawlMetrics;
 import com.yash.crawler.service.CrawlService;
 import com.yash.crawler.service.CrawlService.Result;
 import com.yash.crawler.service.CrawlSessionService;
 import com.yash.crawler.service.CrawlSessionService.Outcome;
 import com.yash.crawler.service.WorkerIdentity;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -39,7 +41,8 @@ class CrawlMessageConsumerTest {
     @BeforeEach
     void setUp() {
         consumer = new CrawlMessageConsumer(
-                crawlService, sessionService, publisher, null, new WorkerIdentity("worker-1"), MAX_ATTEMPTS);
+                crawlService, sessionService, publisher, null, new WorkerIdentity("worker-1"),
+                new CrawlMetrics(new SimpleMeterRegistry()), MAX_ATTEMPTS);
     }
 
     @Test

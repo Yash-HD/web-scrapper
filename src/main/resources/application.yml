@@ -29,6 +29,9 @@ crawler:
   # How long a worker may hold a URL. If it dies, another worker takes over after this.
   # Must be longer than the slowest page: rate-limit wait + all fetch attempts and backoffs.
   claim-lease-ms: 60000
+  # How often workers check whether PageRank must be recalculated. It runs once no page has been
+  # indexed between two checks.
+  pagerank-check-interval-ms: 10000
   defaults:
     max-depth: 2
     max-pages: 500
@@ -46,6 +49,13 @@ messaging:
   max-attempts: 5
   exchange-name: crawl-exchange
   routing-key: crawl
+
+# Metrics at /actuator/prometheus
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
 
 # Logging
 logging:
