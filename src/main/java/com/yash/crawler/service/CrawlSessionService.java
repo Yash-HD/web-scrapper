@@ -30,7 +30,14 @@ public class CrawlSessionService {
 
     public enum State { RUNNING, COMPLETED, STOPPED }
 
-    public enum Outcome { INDEXED, FAILED, SKIPPED }
+    public enum Outcome {
+        INDEXED,
+        FAILED,
+        /** The website's robots.txt does not allow the page. */
+        BLOCKED,
+        /** Outside the crawl's limits. Not counted anywhere. */
+        SKIPPED
+    }
 
     private static final Duration SESSION_TTL = Duration.ofHours(24);
     private static final int RECENT_PAGES = 8;
@@ -173,6 +180,7 @@ public class CrawlSessionService {
                 stats.get("finishedAt"),
                 Long.parseLong(stats.getOrDefault("indexed", "0")),
                 Long.parseLong(stats.getOrDefault("failed", "0")),
+                Long.parseLong(stats.getOrDefault("blocked", "0")),
                 pending != null ? pending : 0,
                 workers,
                 recent == null ? List.of()
@@ -180,7 +188,7 @@ public class CrawlSessionService {
     }
 
     public record Progress(String state, String startedAt, String finishedAt, long indexed, long failed,
-                           long pending, Map<String, String> pagesByWorker, List<RecentPage> recentPages) {
+                           long blocked, long pending, Map<String, String> pagesByWorker, List<RecentPage> recentPages) {
     }
 
     private String toJson(Object value) {

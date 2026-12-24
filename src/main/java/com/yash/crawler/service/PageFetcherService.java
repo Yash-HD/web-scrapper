@@ -32,7 +32,10 @@ public class PageFetcherService {
     @Value("${crawler.defaults.max-retries}")
     private int maxRetries;
 
-    private static final String USER_AGENT = "DistributedWebCrawler/1.0 (Portfolio Project; +https://github.com/Yash-HD/web-scrapper)";
+    /** The name that websites use for this crawler in robots.txt. */
+    static final String USER_AGENT_NAME = "DistributedWebCrawler";
+
+    static final String USER_AGENT = USER_AGENT_NAME + "/1.0 (Portfolio Project; +https://github.com/Yash-HD/web-scrapper)";
 
     /**
      * Result of a successful page fetch — title, text content, and outbound links.

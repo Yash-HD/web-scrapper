@@ -16,7 +16,7 @@ final class CrawlKeys {
         return key(crawlId, "config");
     }
 
-    /** Hash: state, startedAt, finishedAt, indexed, failed. */
+    /** Hash: state, startedAt, finishedAt, indexed, failed, blocked. */
     static String stats(String crawlId) {
         return key(crawlId, "stats");
     }

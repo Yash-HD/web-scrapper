@@ -93,9 +93,10 @@ class CrawlIntegrationTest {
     private PageRepository pageRepository;
 
     private final Map<String, AtomicInteger> requests = new ConcurrentHashMap<>();
+    private final AtomicInteger robotsRequests = new AtomicInteger();
     private HttpServer site;
 
-    /** A site of 31 pages: "/" links to /page/1-30, and every page links back and to its neighbours. */
+    /** A site of 31 pages: every page links to "/", /page/1-30 and /private/, which robots.txt disallows. */
     @BeforeEach
     void startSite() throws IOException {
         pageRepository.deleteAll();
@@ -107,9 +108,16 @@ class CrawlIntegrationTest {
             String links = IntStream.rangeClosed(1, 30)
                     .mapToObj(i -> "<a href='/page/" + i + "'>" + i + "</a>")
                     .collect(Collectors.joining());
-            byte[] body = ("<title>Page " + path + "</title><a href='/'>Home</a>" + links)
+            byte[] body = ("<title>Page " + path + "</title><a href='/'>Home</a><a href='/private/'>Private</a>" + links)
                     .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "text/html");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        site.createContext("/robots.txt", exchange -> {
+            robotsRequests.incrementAndGet();
+            byte[] body = "User-agent: *\nDisallow: /private/".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, body.length);
             exchange.getResponseBody().write(body);
             exchange.close();
@@ -128,8 +136,10 @@ class CrawlIntegrationTest {
         Progress progress = awaitCompleted(start(500));
 
         assertEquals(31, progress.indexed());
+        assertEquals(1, progress.blocked());
         assertEquals(31, pageRepository.count());
         assertEquals(31, requests.size());
+        assertEquals(1, robotsRequests.get());
         requests.forEach((path, count) -> assertEquals(1, count.get(), path));
     }
 

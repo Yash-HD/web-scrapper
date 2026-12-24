@@ -8,7 +8,7 @@ import java.security.NoSuchAlgorithmException;
 
 /**
  * Utility class for URL normalization and hashing.
- * Normalization ensures that equivalent URLs (differing only in fragments,
+ * Together they ensure that equivalent URLs (differing only in fragments,
  * trailing slashes, or case of the scheme/host) produce the same hash,
  * preventing duplicate crawls of the same page.
  */
@@ -22,7 +22,7 @@ public final class UrlNormalizer {
      * Normalizes a URL by:
      * 1. Lowercasing the scheme and host
      * 2. Removing the fragment (#section)
-     * 3. Using "/" for an empty path, and removing trailing slashes from other paths
+     * 3. Using "/" for an empty path
      * 4. Removing default ports (80 for http, 443 for https)
      * 5. Percent-encoding characters that are not allowed in a URL, such as spaces
      *
@@ -53,10 +53,6 @@ public final class UrlNormalizer {
 
             if (path == null || path.isEmpty()) {
                 path = "/";
-            }
-            // Remove trailing slash (but keep root "/")
-            if (path.length() > 1 && path.endsWith("/")) {
-                path = path.substring(0, path.length() - 1);
             }
 
             // Rebuild without fragment
@@ -102,12 +98,15 @@ public final class UrlNormalizer {
     }
 
     /**
-     * Produces a SHA-256 hex digest of the normalized URL.
-     * Used as the Redis dedup key to avoid extremely long keys for long URLs.
+     * Produces a SHA-256 hex digest that identifies the page behind a URL.
+     * Used as the dedup key to avoid extremely long keys for long URLs.
+     *
+     * "/a" and "/a/" are almost always the same page, so they get the same hash. The URL itself
+     * keeps its slash, because the server and its robots.txt may treat the two differently.
      */
     public static String hash(String url) {
         try {
-            String normalized = normalize(url);
+            String normalized = withoutTrailingSlash(normalize(url));
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] hashBytes = digest.digest(normalized.getBytes(StandardCharsets.UTF_8));
             return bytesToHex(hashBytes);
@@ -115,6 +114,15 @@ public final class UrlNormalizer {
             // SHA-256 is guaranteed to be available in every JVM
             throw new RuntimeException("SHA-256 not available", e);
         }
+    }
+
+    private static String withoutTrailingSlash(String url) {
+        int queryStart = url.indexOf('?');
+        int pathEnd = queryStart < 0 ? url.length() : queryStart;
+        int pathStart = url.indexOf('/', url.indexOf("://") + 3);
+        // A lone "/" is the root page and stays
+        boolean removable = pathEnd - pathStart > 1 && url.charAt(pathEnd - 1) == '/';
+        return removable ? url.substring(0, pathEnd - 1) + url.substring(pathEnd) : url;
     }
 
     /**

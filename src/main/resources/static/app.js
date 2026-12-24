@@ -67,6 +67,7 @@ function renderStatus(status) {
     setText('pending', number.format(status.urlsPending));
     setText('queue', number.format(status.queueDepth));
     setText('failed', number.format(status.pagesFailed));
+    setText('blocked', number.format(status.pagesBlockedByRobots));
 
     $('dead-letters').hidden = status.deadLetterDepth === 0;
     setText('dead-letters', `${number.format(status.deadLetterDepth)} message(s) could not be processed `
@@ -84,8 +85,15 @@ function summarize(status) {
   const seeds = status.seedUrls.join(', ');
   if (status.state === 'RUNNING') return `Crawling ${seeds} for ${time}`;
   if (status.state === 'STOPPED') return `${seeds}, stopped after ${time}`;
-  const reason = status.capReached ? 'page limit reached' : 'no more links to follow';
-  return `${seeds}, finished in ${time} (${reason})`;
+  return `${seeds}, finished in ${time} (${finishReason(status)})`;
+}
+
+function finishReason(status) {
+  if (status.capReached) return 'page limit reached';
+  if (status.pagesIndexed > 0) return 'no more links to follow';
+  return status.pagesBlockedByRobots > 0
+    ? "the site's robots.txt does not allow this page"
+    : 'the page could not be loaded';
 }
 
 function elapsedSeconds(status) {

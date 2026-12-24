@@ -13,7 +13,7 @@ class UrlNormalizerTest {
     @CsvSource({
             "HTTPS://Example.COM/Path,          https://example.com/Path",
             "https://example.com,               https://example.com/",
-            "https://example.com/a/,            https://example.com/a",
+            "https://example.com/a/,            https://example.com/a/",
             "https://example.com:443/a#section, https://example.com/a",
             "http://example.com:8080/a?b=c,     http://example.com:8080/a?b=c",
     })
@@ -45,6 +45,17 @@ class UrlNormalizerTest {
         String normalized = UrlNormalizer.normalize(raw);
         assertEquals(expected, normalized);
         assertEquals("example.com", UrlNormalizer.extractDomain(normalized));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "https://example.com,        https://example.com/",
+            "https://example.com/a,      https://example.com/a/",
+            "https://example.com/a?b=c,  https://example.com/a/?b=c",
+    })
+    @DisplayName("URLs that differ only by a trailing slash count as the same page")
+    void hashIgnoresTrailingSlash(String url, String sameUrl) {
+        assertEquals(UrlNormalizer.hash(url), UrlNormalizer.hash(sameUrl));
     }
 
     @Test

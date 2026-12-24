@@ -11,6 +11,8 @@ if redis.call('SADD', KEYS[1], ARGV[1]) == 1 then
     redis.call('SREM', KEYS[3], ARGV[1])
     if ARGV[2] == 'FAILED' then
       redis.call('HINCRBY', KEYS[4], 'failed', 1)
+    elseif ARGV[2] == 'BLOCKED' then
+      redis.call('HINCRBY', KEYS[4], 'blocked', 1)
     end
   end
 end

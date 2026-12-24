@@ -37,6 +37,8 @@ class CrawlServiceTest {
     @Mock
     private DeduplicationService deduplicationService;
     @Mock
+    private RobotsService robotsService;
+    @Mock
     private PageFetcherService pageFetcherService;
     @Mock
     private RateLimiterService rateLimiterService;
@@ -51,13 +53,14 @@ class CrawlServiceTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        crawlService = new CrawlService(deduplicationService, pageFetcherService, rateLimiterService,
-                sessionService, messagePublisher, pageStore, new WorkerIdentity("worker-1"));
+        crawlService = new CrawlService(deduplicationService, robotsService, pageFetcherService,
+                rateLimiterService, sessionService, messagePublisher, pageStore, new WorkerIdentity("worker-1"));
 
         CrawlConfig config = new CrawlConfig(List.of(URL), 2, List.of("example.com"), 100);
         lenient().when(sessionService.findConfig(CRAWL)).thenReturn(Optional.of(config));
         lenient().when(deduplicationService.claim(eq(CRAWL), anyString(), anyString())).thenReturn(Claim.CLAIMED);
         lenient().when(sessionService.reservePage(eq(CRAWL), anyString(), eq(100))).thenReturn(true);
+        lenient().when(robotsService.isAllowed(anyString())).thenReturn(true);
         lenient().when(rateLimiterService.acquirePermit("example.com")).thenReturn(true);
         lenient().when(sessionService.addPending(eq(CRAWL), anyList(), anyBoolean()))
                 .thenAnswer(call -> call.getArgument(1));
@@ -110,6 +113,28 @@ class CrawlServiceTest {
 
         verifyNoInteractions(pageFetcherService);
         verify(sessionService).finishWithoutPage(CRAWL, URL, Outcome.SKIPPED);
+    }
+
+    @Test
+    @DisplayName("A page that robots.txt disallows is counted as blocked and never requested")
+    void robotsTxtIsObeyed() throws Exception {
+        when(robotsService.isAllowed(URL)).thenReturn(false);
+
+        assertEquals(Result.FINISHED, process(URL, 0));
+
+        verify(sessionService).finishWithoutPage(CRAWL, URL, Outcome.BLOCKED);
+        verifyNoInteractions(pageFetcherService, rateLimiterService);
+    }
+
+    @Test
+    @DisplayName("A page is not requested when robots.txt can't be read")
+    void unreadableRobotsTxtBlocksThePage() throws Exception {
+        when(robotsService.isAllowed(URL)).thenThrow(new IOException("HTTP 503"));
+
+        assertEquals(Result.FINISHED, process(URL, 0));
+
+        verify(sessionService).finishWithoutPage(CRAWL, URL, Outcome.FAILED);
+        verifyNoInteractions(pageFetcherService);
     }
 
     @Test

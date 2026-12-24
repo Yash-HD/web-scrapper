@@ -111,6 +111,7 @@ public class CrawlController {
         status.put("finishedAt", progress.finishedAt());
         status.put("pagesIndexed", progress.indexed());
         status.put("pagesFailed", progress.failed());
+        status.put("pagesBlockedByRobots", progress.blocked());
         status.put("urlsPending", progress.pending());
         status.put("capReached", progress.indexed() >= config.getMaxPages());
         status.put("seedUrls", config.getSeedUrls());

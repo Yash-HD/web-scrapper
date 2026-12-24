@@ -24,13 +24,14 @@ import java.util.UUID;
  * 1. Drop the URL if its crawl was stopped or has expired
  * 2. Claim the URL (dedup) so no other worker processes it at the same time
  * 3. Check depth, domain and page cap
- * 4. Wait for the domain's rate limit
- * 5. Fetch the page
- * 6. Save it to MongoDB
- * 7. Queue its links
- * 8. Mark the URL as done
+ * 4. Check the website's robots.txt
+ * 5. Wait for the domain's rate limit
+ * 6. Fetch the page
+ * 7. Save it to MongoDB
+ * 8. Queue its links
+ * 9. Mark the URL as done
  *
- * The order of 6, 7 and 8 matters. A URL is only marked done once its page and links are safe,
+ * The order of 7, 8 and 9 matters. A URL is only marked done once its page and links are safe,
  * so a crash at any point leaves it unfinished and another worker repeats it. Every step can be
  * repeated without creating duplicates.
  */
@@ -47,6 +48,7 @@ public class CrawlService {
     }
 
     private final DeduplicationService deduplicationService;
+    private final RobotsService robotsService;
     private final PageFetcherService pageFetcherService;
     private final RateLimiterService rateLimiterService;
     private final CrawlSessionService sessionService;
@@ -55,6 +57,7 @@ public class CrawlService {
     private final WorkerIdentity workerIdentity;
 
     public CrawlService(DeduplicationService deduplicationService,
+                        RobotsService robotsService,
                         PageFetcherService pageFetcherService,
                         RateLimiterService rateLimiterService,
                         CrawlSessionService sessionService,
@@ -62,6 +65,7 @@ public class CrawlService {
                         PageStore pageStore,
                         WorkerIdentity workerIdentity) {
         this.deduplicationService = deduplicationService;
+        this.robotsService = robotsService;
         this.pageFetcherService = pageFetcherService;
         this.rateLimiterService = rateLimiterService;
         this.sessionService = sessionService;
@@ -121,13 +125,18 @@ public class CrawlService {
             sessionService.finishWithoutPage(crawlId, url, Outcome.SKIPPED);
             return Result.FINISHED;
         }
-        if (!rateLimiterService.acquirePermit(domain)) {
-            log.info("Rate limit for {} is busy, retrying later: {}", domain, url);
-            return Result.RETRY_LATER;
-        }
 
         PageFetcherService.FetchResult fetched;
         try {
+            if (!robotsService.isAllowed(url)) {
+                log.info("Skipping (blocked by robots.txt): {}", url);
+                sessionService.finishWithoutPage(crawlId, url, Outcome.BLOCKED);
+                return Result.FINISHED;
+            }
+            if (!rateLimiterService.acquirePermit(domain)) {
+                log.info("Rate limit for {} is busy, retrying later: {}", domain, url);
+                return Result.RETRY_LATER;
+            }
             fetched = pageFetcherService.fetch(url);
         } catch (IOException e) {
             log.warn("Could not fetch {}: {}", url, e.getMessage());

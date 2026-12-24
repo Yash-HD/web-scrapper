@@ -19,12 +19,12 @@ public class PageStore {
     }
 
     /**
-     * Inserts the page, or replaces the stored copy of the same URL. Saving twice leaves one
+     * Inserts the page, or replaces the stored copy of the same page. Saving twice leaves one
      * document, so this is safe to repeat after a redelivery and refreshes pages on a recrawl.
      */
     public void saveOrReplace(Page page) {
         mongoTemplate.findAndReplace(
-                query(where("url").is(page.getUrl())),
+                query(where("urlHash").is(page.getUrlHash())),
                 page,
                 FindAndReplaceOptions.options().upsert());
     }
