@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Web Crawler</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>Web Crawler</h1>
+    <nav aria-label="Sections">
+      <a href="#crawl">Crawl</a>
+      <a href="#search">Search</a>
+    </nav>
+  </header>
+
+  <main>
+    <p id="connection-error" class="notice critical" role="alert" hidden>
+      Can't reach the crawler API. Trying again…
+    </p>
+
+    <section id="crawl" aria-labelledby="crawl-heading">
+      <h2 id="crawl-heading">Start a crawl</h2>
+      <form id="start-form" class="start-form">
+        <label class="wide">Seed URL
+          <input name="seedUrl" type="text" inputmode="url" required
+                 value="https://en.wikipedia.org/wiki/Web_crawler">
+        </label>
+        <label class="wide">Allowed domains
+          <input name="allowedDomains" type="text" placeholder="Same as the seed URL">
+        </label>
+        <label>Link depth
+          <input name="maxDepth" type="number" min="0" max="10" value="2" required>
+        </label>
+        <label>Page limit
+          <input name="maxPages" type="number" min="1" max="10000" value="100" required>
+        </label>
+        <button type="submit" class="primary">Start crawl</button>
+      </form>
+      <p id="start-error" class="error" role="alert" hidden></p>
+    </section>
+
+    <section aria-labelledby="progress-heading">
+      <div class="section-head">
+        <h2 id="progress-heading">Progress</h2>
+        <span id="state" class="state" aria-live="polite">No crawl yet</span>
+        <button id="stop" type="button" hidden>Stop crawl</button>
+      </div>
+      <p id="idle-hint" class="muted">Start a crawl to see it move through the workers here.</p>
+      <div id="progress" hidden>
+        <p class="headline"><strong id="indexed">0</strong> of <span id="max-pages">0</span> pages indexed</p>
+        <div id="meter" class="meter" role="progressbar" aria-labelledby="progress-heading" aria-valuemin="0">
+          <div id="meter-fill"></div>
+        </div>
+        <p id="crawl-summary" class="muted"></p>
+        <dl class="stats">
+          <div><dt>Pages per minute</dt><dd id="speed">0</dd></div>
+          <div><dt>URLs waiting</dt><dd id="pending">0</dd></div>
+          <div><dt>Messages in RabbitMQ</dt><dd id="queue">0</dd></div>
+          <div><dt>Failed pages</dt><dd id="failed">0</dd></div>
+        </dl>
+        <p id="dead-letters" class="notice warning" hidden></p>
+      </div>
+    </section>
+
+    <div class="columns">
+      <section aria-labelledby="workers-heading">
+        <h2 id="workers-heading">Workers</h2>
+        <table class="workers">
+          <thead>
+            <tr><th scope="col">Worker</th><th scope="col">Status</th><th scope="col" colspan="2">Pages indexed</th></tr>
+          </thead>
+          <tbody id="workers"></tbody>
+        </table>
+        <p id="no-workers" class="muted" hidden>No workers are running.</p>
+      </section>
+
+      <section aria-labelledby="recent-heading">
+        <h2 id="recent-heading">Latest pages</h2>
+        <ol id="recent" class="pages"></ol>
+        <p id="no-recent" class="muted">Pages appear here as they are indexed.</p>
+      </section>
+    </div>
+
+    <section id="search" aria-labelledby="search-heading">
+      <h2 id="search-heading">Search indexed pages</h2>
+      <form id="search-form" class="search-form" role="search">
+        <input name="q" type="search" aria-label="Search terms" placeholder="Search titles and text" required>
+        <button type="submit" class="primary">Search</button>
+      </form>
+      <p id="search-status" class="muted" role="status"></p>
+      <ol id="results" class="pages results"></ol>
+    </section>
+  </main>
+
+  <script src="app.js" type="module"></script>
+</body>
+</html>
