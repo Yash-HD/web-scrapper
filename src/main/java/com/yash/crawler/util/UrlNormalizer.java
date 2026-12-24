@@ -22,8 +22,12 @@ public final class UrlNormalizer {
      * Normalizes a URL by:
      * 1. Lowercasing the scheme and host
      * 2. Removing the fragment (#section)
-     * 3. Removing trailing slashes from the path (except root "/")
+     * 3. Using "/" for an empty path, and removing trailing slashes from other paths
      * 4. Removing default ports (80 for http, 443 for https)
+     * 5. Percent-encoding characters that are not allowed in a URL, such as spaces
+     *
+     * Existing percent-encoding is kept. Decoding it would change the address: "/a%3Fb" is
+     * a path containing a question mark, while "/a?b" is the path "/a" with a query.
      *
      * @param rawUrl the URL to normalize
      * @return normalized URL string, or the original if parsing fails
@@ -34,19 +38,22 @@ public final class UrlNormalizer {
         }
 
         try {
-            URI uri = new URI(rawUrl.trim());
+            URI uri = new URI(encodeIllegalCharacters(rawUrl.trim()));
 
             String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "http";
             String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
             int port = uri.getPort();
-            String path = uri.getPath() != null ? uri.getPath() : "/";
-            String query = uri.getQuery();
+            String path = uri.getRawPath();
+            String query = uri.getRawQuery();
 
             // Remove default ports
             if ((scheme.equals("http") && port == 80) || (scheme.equals("https") && port == 443)) {
                 port = -1;
             }
 
+            if (path == null || path.isEmpty()) {
+                path = "/";
+            }
             // Remove trailing slash (but keep root "/")
             if (path.length() > 1 && path.endsWith("/")) {
                 path = path.substring(0, path.length() - 1);
@@ -68,6 +75,30 @@ public final class UrlNormalizer {
             // If we can't parse it, return as-is
             return rawUrl.trim();
         }
+    }
+
+    /**
+     * Encodes characters that browsers accept in links but java.net.URI rejects,
+     * and stray percent signs that are not part of an escape such as %20.
+     */
+    private static String encodeIllegalCharacters(String url) {
+        StringBuilder sb = new StringBuilder(url.length());
+        for (int i = 0; i < url.length(); i++) {
+            char c = url.charAt(i);
+            boolean strayPercent = c == '%' && !isEscape(url, i);
+            if (strayPercent || c <= ' ' || "\"<>\\^`{|}".indexOf(c) >= 0) {
+                sb.append(String.format("%%%02X", (int) c));
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static boolean isEscape(String url, int percentIndex) {
+        return percentIndex + 2 < url.length()
+                && Character.digit(url.charAt(percentIndex + 1), 16) >= 0
+                && Character.digit(url.charAt(percentIndex + 2), 16) >= 0;
     }
 
     /**

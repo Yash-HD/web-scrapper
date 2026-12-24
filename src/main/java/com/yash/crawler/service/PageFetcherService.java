@@ -2,6 +2,7 @@ package com.yash.crawler.service;
 
 import org.jsoup.Connection;
 import org.jsoup.Jsoup;
+import org.jsoup.UnsupportedMimeTypeException;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
@@ -12,7 +13,9 @@ import org.springframework.stereotype.Service;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Fetches and parses web pages using Jsoup.
@@ -37,16 +40,26 @@ public class PageFetcherService {
     public record FetchResult(String title, String textContent, List<String> outboundLinks) {
     }
 
+    /** A failure that would happen again, so it is never retried. */
+    public static class PermanentFetchException extends IOException {
+        public PermanentFetchException(String message) {
+            super(message);
+        }
+    }
+
     /**
      * Fetches and parses a page with retry logic.
      * Retries up to maxRetries times with exponential backoff (1s, 2s, 4s) on:
-     * - 5xx server errors
+     * - 5xx server errors and 429 (too many requests)
      * - Connection timeouts
      * - Connection resets / IO errors
      *
+     * Other 4xx errors, malformed URLs and non-HTML content fail at once, because trying again
+     * can't change the result.
+     *
      * @param url the URL to fetch
      * @return FetchResult with extracted data
-     * @throws IOException if all retries are exhausted
+     * @throws IOException if the page can't be fetched
      */
     public FetchResult fetch(String url) throws IOException {
         IOException lastException = null;
@@ -71,7 +84,7 @@ public class PageFetcherService {
 
                 // 4xx errors (except 429) are not retryable — the page is gone or forbidden
                 if (statusCode >= 400 && statusCode < 500 && statusCode != 429) {
-                    throw new IOException("Non-retryable HTTP error " + statusCode + " for: " + url);
+                    throw new PermanentFetchException("HTTP " + statusCode + " for: " + url);
                 }
 
                 // 5xx or 429 (rate limited) — retryable
@@ -89,6 +102,10 @@ public class PageFetcherService {
                 log.debug("Fetched: {} (title='{}', links={})", url, title, outboundLinks.size());
                 return new FetchResult(title, textContent, outboundLinks);
 
+            } catch (PermanentFetchException e) {
+                throw e;
+            } catch (UnsupportedMimeTypeException | IllegalArgumentException e) {
+                throw new PermanentFetchException(e.getMessage());
             } catch (IOException e) {
                 lastException = e;
                 if (attempt < maxRetries) {
@@ -105,11 +122,11 @@ public class PageFetcherService {
     }
 
     /**
-     * Extracts absolute outbound links from a parsed document.
+     * Extracts the distinct absolute outbound links from a parsed document.
      * Filters out non-HTTP(S) links, anchors, and mailto links.
      */
     private List<String> extractLinks(Document doc, String baseUrl) {
-        List<String> links = new ArrayList<>();
+        Set<String> links = new LinkedHashSet<>();
         Elements anchors = doc.select("a[href]");
 
         for (Element anchor : anchors) {
@@ -128,6 +145,6 @@ public class PageFetcherService {
             }
         }
 
-        return links;
+        return new ArrayList<>(links);
     }
 }

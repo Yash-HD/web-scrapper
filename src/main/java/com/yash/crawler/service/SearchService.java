@@ -60,7 +60,7 @@ public class SearchService {
         }
 
         String normalizedQuery = query.trim().toLowerCase();
-        String cacheKey = CACHE_KEY_PREFIX + normalizedQuery;
+        String cacheKey = CACHE_KEY_PREFIX + limit + ":" + normalizedQuery;
 
         // Check Redis cache first
         String cached = redisTemplate.opsForValue().get(cacheKey);

@@ -15,6 +15,7 @@ import org.springframework.data.mongodb.core.query.TextCriteria;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +23,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 /**
@@ -120,6 +122,18 @@ class SearchServiceTest {
 
         // MongoDB should NOT be called when cache hits
         verify(pageRepository, never()).findAllBy(any(TextCriteria.class), any(Pageable.class));
+    }
+
+    @Test
+    @DisplayName("Searches with different limits are cached separately")
+    void cacheKeyIncludesLimit() {
+        when(pageRepository.findAllBy(any(TextCriteria.class), any(Pageable.class))).thenReturn(List.of());
+
+        searchService.search("crawler", 5);
+        searchService.search("crawler", 20);
+
+        verify(valueOps).set(eq("cache:search:5:crawler"), anyString(), any(Duration.class));
+        verify(valueOps).set(eq("cache:search:20:crawler"), anyString(), any(Duration.class));
     }
 
     @Test

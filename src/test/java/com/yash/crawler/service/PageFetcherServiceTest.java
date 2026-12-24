@@ -1,84 +1,109 @@
 package com.yash.crawler.service;
 
+import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
-import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Tests for the PageFetcherService.
- * Tests retry logic and result extraction.
- * Note: These tests make real HTTP calls to httpbin.org for integration-style validation.
- * In a production project, you'd mock Jsoup — but for a portfolio project,
- * testing against a real endpoint demonstrates the retry logic end-to-end.
+ * Tests for the PageFetcherService against a local HTTP server, so they need no internet access
+ * and can count how many requests were really sent.
  */
-@ExtendWith(MockitoExtension.class)
 class PageFetcherServiceTest {
 
-    @InjectMocks
+    private final AtomicInteger requests = new AtomicInteger();
     private PageFetcherService pageFetcherService;
+    private HttpServer server;
 
-    /**
-     * Helper to set config values that would normally come from application.yml
-     */
-    private void configureDefaults() {
+    @BeforeEach
+    void setUp() throws IOException {
+        pageFetcherService = new PageFetcherService();
         ReflectionTestUtils.setField(pageFetcherService, "fetchTimeoutMs", 5000);
-        ReflectionTestUtils.setField(pageFetcherService, "maxRetries", 2);
+        ReflectionTestUtils.setField(pageFetcherService, "maxRetries", 1);
+        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.start();
+    }
+
+    @AfterEach
+    void tearDown() {
+        server.stop(0);
     }
 
     @Test
-    @DisplayName("Fetching a valid page should return title, content, and links")
+    @DisplayName("Extracts title, text and distinct http(s) links")
     void fetchValidPage() throws IOException {
-        configureDefaults();
+        respond("/page", "text/html", """
+                <title>Hello</title><body>Some text
+                <a href="/a">A</a> <a href="/a#section">A again</a>
+                <a href="https://other.com/b">B</a> <a href="mailto:me@example.com">Mail</a>""", 200);
 
-        // Use example.com — a stable, simple, always-available page
-        PageFetcherService.FetchResult result = pageFetcherService.fetch("https://example.com");
+        PageFetcherService.FetchResult result = pageFetcherService.fetch(url("/page"));
 
-        assertNotNull(result);
-        assertNotNull(result.title());
-        assertFalse(result.title().isBlank(), "Title should not be blank");
-        assertNotNull(result.textContent());
-        assertFalse(result.textContent().isBlank(), "Content should not be blank");
-        assertNotNull(result.outboundLinks());
+        assertEquals("Hello", result.title());
+        assertTrue(result.textContent().contains("Some text"));
+        assertEquals(List.of(url("/a"), "https://other.com/b"), result.outboundLinks());
     }
 
     @Test
-    @DisplayName("Fetching a 404 page should throw IOException (non-retryable)")
-    void fetch404ThrowsException() {
-        configureDefaults();
+    @DisplayName("404 fails at once, without retries")
+    void notFoundIsNotRetried() {
+        respond("/missing", "text/html", "", 404);
 
-        assertThrows(IOException.class, () ->
-                pageFetcherService.fetch("https://httpbin.org/status/404")
-        );
+        assertThrows(IOException.class, () -> pageFetcherService.fetch(url("/missing")));
+
+        assertEquals(1, requests.get());
     }
 
     @Test
-    @DisplayName("Fetching an invalid URL should throw IOException")
-    void fetchInvalidUrlThrows() {
-        configureDefaults();
+    @DisplayName("A non-HTML file fails at once, without retries")
+    void nonHtmlIsNotRetried() {
+        respond("/image", "image/png", "not really a png", 200);
 
-        assertThrows(Exception.class, () ->
-                pageFetcherService.fetch("not-a-valid-url")
-        );
+        assertThrows(IOException.class, () -> pageFetcherService.fetch(url("/image")));
+
+        assertEquals(1, requests.get());
     }
 
     @Test
-    @DisplayName("FetchResult record holds data correctly")
-    void fetchResultRecord() {
-        var result = new PageFetcherService.FetchResult(
-                "Test Title",
-                "Some text content",
-                java.util.List.of("https://link1.com", "https://link2.com")
-        );
+    @DisplayName("503 is retried and can succeed on a later attempt")
+    void serverErrorIsRetried() throws IOException {
+        respond("/flaky", "text/html", "<title>Recovered</title>", 503, 200);
 
-        assertEquals("Test Title", result.title());
-        assertEquals("Some text content", result.textContent());
-        assertEquals(2, result.outboundLinks().size());
+        assertEquals("Recovered", pageFetcherService.fetch(url("/flaky")).title());
+
+        assertEquals(2, requests.get());
+    }
+
+    @Test
+    @DisplayName("A malformed URL is reported as an IOException")
+    void malformedUrl() {
+        assertThrows(IOException.class, () -> pageFetcherService.fetch("not-a-valid-url"));
+    }
+
+    /** Serves the given status codes in order, repeating the last one. */
+    private void respond(String path, String contentType, String body, int... statuses) {
+        server.createContext(path, exchange -> {
+            int status = statuses[Math.min(requests.getAndIncrement(), statuses.length - 1)];
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", contentType);
+            exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+    }
+
+    private String url(String path) {
+        return "http://127.0.0.1:" + server.getAddress().getPort() + path;
     }
 }
