@@ -1,30 +1,26 @@
 package com.yash.crawler.service;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import com.yash.crawler.config.RedisScripts;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.UUID;
 
 /**
- * Per-domain rate limiter using Redis sliding window.
- * Ensures the crawler is a polite citizen — caps requests to any single domain
- * (e.g., max 5 req/sec) to avoid IP bans or overloading target servers.
+ * Per-domain rate limiter, shared by all workers through Redis.
  *
- * Implementation: Uses Redis key per domain with a simple token-bucket-like approach.
- * Each request increments a counter keyed by domain + current time window.
- * If the counter exceeds the limit, the caller waits before proceeding.
+ * It uses a sliding window: a sorted set holds the time of each request in the last second.
+ * A fixed window (one counter per clock second) would allow a double burst around the
+ * boundary between two seconds.
  */
 @Service
 public class RateLimiterService {
 
-    private static final Logger log = LoggerFactory.getLogger(RateLimiterService.class);
-
-    private static final String RATE_LIMIT_KEY_PREFIX = "ratelimit:";
-    private static final Duration WINDOW_DURATION = Duration.ofSeconds(1);
-    private static final long MAX_WAIT_MS = 5000; // Don't wait more than 5 seconds
+    private static final Duration WINDOW = Duration.ofSeconds(1);
+    private static final Duration MAX_WAIT = Duration.ofSeconds(10);
 
     private final StringRedisTemplate redisTemplate;
     private final int rateLimitPerDomain;
@@ -36,44 +32,26 @@ public class RateLimiterService {
     }
 
     /**
-     * Acquires a permit to make a request to the given domain.
-     * Blocks if the rate limit has been exceeded, waiting until the next window opens.
+     * Waits for permission to send one request to the domain.
      *
-     * @param domain the target domain (e.g., "en.wikipedia.org")
+     * @return false if no permit came up in time. The caller must not send the request.
      */
-    public void acquirePermit(String domain) {
-        long startWait = System.currentTimeMillis();
+    public boolean acquirePermit(String domain) throws InterruptedException {
+        long deadline = System.nanoTime() + MAX_WAIT.toNanos();
+        String requestId = UUID.randomUUID().toString();
 
         while (true) {
-            long currentWindow = System.currentTimeMillis() / 1000; // 1-second windows
-            String key = RATE_LIMIT_KEY_PREFIX + domain + ":" + currentWindow;
-
-            Long currentCount = redisTemplate.opsForValue().increment(key);
-
-            if (currentCount != null && currentCount == 1) {
-                // First request in this window — set expiry
-                redisTemplate.expire(key, WINDOW_DURATION.plusSeconds(1));
+            Long waitMs = redisTemplate.execute(
+                    RedisScripts.RATE_LIMIT,
+                    List.of("ratelimit:" + domain),
+                    String.valueOf(rateLimitPerDomain), String.valueOf(WINDOW.toMillis()), requestId);
+            if (waitMs == 0) {
+                return true;
             }
-
-            if (currentCount != null && currentCount <= rateLimitPerDomain) {
-                // Under the limit — proceed
-                return;
+            if (System.nanoTime() + Duration.ofMillis(waitMs).toNanos() > deadline) {
+                return false;
             }
-
-            // Over the limit — wait and retry
-            long waited = System.currentTimeMillis() - startWait;
-            if (waited >= MAX_WAIT_MS) {
-                log.warn("Rate limit wait exceeded {}ms for domain: {}. Proceeding anyway.", MAX_WAIT_MS, domain);
-                return;
-            }
-
-            try {
-                log.debug("Rate limited for domain: {}. Waiting 200ms...", domain);
-                Thread.sleep(200);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            }
+            Thread.sleep(waitMs);
         }
     }
 }

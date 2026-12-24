@@ -3,24 +3,32 @@ package com.yash.crawler.model;
 import java.util.List;
 
 /**
- * Configuration for a crawl session, provided via POST /crawl/start.
- * Defines the seed URLs and all bounding constraints for the crawl.
+ * Configuration for one crawl, provided via POST /crawl/start.
+ * Defines the seed URLs and all limits. maxDepth and maxPages are null until defaults are applied.
  */
 public class CrawlConfig {
 
     private List<String> seedUrls;
-    private int maxDepth;
+    private Integer maxDepth;
     private List<String> allowedDomains;
-    private int maxPages;
+    private Integer maxPages;
 
     public CrawlConfig() {
     }
 
-    public CrawlConfig(List<String> seedUrls, int maxDepth, List<String> allowedDomains, int maxPages) {
+    public CrawlConfig(List<String> seedUrls, Integer maxDepth, List<String> allowedDomains, Integer maxPages) {
         this.seedUrls = seedUrls;
         this.maxDepth = maxDepth;
         this.allowedDomains = allowedDomains;
         this.maxPages = maxPages;
+    }
+
+    /** True if the domain may be crawled. An empty list allows every domain, but never a missing one. */
+    public boolean allowsDomain(String domain) {
+        if (domain == null || domain.isEmpty()) {
+            return false;
+        }
+        return allowedDomains == null || allowedDomains.isEmpty() || allowedDomains.contains(domain);
     }
 
     // --- Getters and Setters ---
@@ -33,11 +41,11 @@ public class CrawlConfig {
         this.seedUrls = seedUrls;
     }
 
-    public int getMaxDepth() {
+    public Integer getMaxDepth() {
         return maxDepth;
     }
 
-    public void setMaxDepth(int maxDepth) {
+    public void setMaxDepth(Integer maxDepth) {
         this.maxDepth = maxDepth;
     }
 
@@ -49,11 +57,11 @@ public class CrawlConfig {
         this.allowedDomains = allowedDomains;
     }
 
-    public int getMaxPages() {
+    public Integer getMaxPages() {
         return maxPages;
     }
 
-    public void setMaxPages(int maxPages) {
+    public void setMaxPages(Integer maxPages) {
         this.maxPages = maxPages;
     }
 

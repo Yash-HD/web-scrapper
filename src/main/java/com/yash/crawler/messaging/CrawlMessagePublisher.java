@@ -1,65 +1,62 @@
 package com.yash.crawler.messaging;
 
 import com.yash.crawler.model.CrawlMessage;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
+
 /**
- * Publishes crawl messages (URLs to be crawled) to the RabbitMQ crawl-queue.
- * Checks the Redis page counter against maxPages before publishing to enforce the page cap.
+ * Publishes crawl messages. Every method waits until RabbitMQ confirms it has the messages and
+ * throws if it does not, so callers can safely acknowledge the message they are working on.
  */
 @Component
 public class CrawlMessagePublisher {
 
-    private static final Logger log = LoggerFactory.getLogger(CrawlMessagePublisher.class);
+    private static final long CONFIRM_TIMEOUT_MS = 10_000;
 
     private final RabbitTemplate rabbitTemplate;
-    private final StringRedisTemplate redisTemplate;
+    private final String exchangeName;
+    private final String routingKey;
+    private final String retryQueue;
+    private final String deadLetterQueue;
 
-    @Value("${messaging.exchange-name}")
-    private String exchangeName;
-
-    @Value("${messaging.routing-key}")
-    private String routingKey;
-
-    private static final String PAGE_COUNT_KEY = "count:totalPages";
-
-    public CrawlMessagePublisher(RabbitTemplate rabbitTemplate, StringRedisTemplate redisTemplate) {
+    public CrawlMessagePublisher(RabbitTemplate rabbitTemplate,
+                                 @Value("${messaging.exchange-name}") String exchangeName,
+                                 @Value("${messaging.routing-key}") String routingKey,
+                                 @Value("${messaging.retry-queue-name}") String retryQueue,
+                                 @Value("${messaging.dead-letter-queue-name}") String deadLetterQueue) {
         this.rabbitTemplate = rabbitTemplate;
-        this.redisTemplate = redisTemplate;
+        this.exchangeName = exchangeName;
+        this.routingKey = routingKey;
+        this.retryQueue = retryQueue;
+        this.deadLetterQueue = deadLetterQueue;
     }
 
-    /**
-     * Publishes a crawl message to the queue if the page cap has not been reached.
-     *
-     * @param message  the crawl message to publish
-     * @param maxPages the maximum number of pages allowed for this crawl session
-     * @return true if the message was published, false if page cap was reached
-     */
-    public boolean publish(CrawlMessage message, int maxPages) {
-        // Check page cap before publishing
-        String countStr = redisTemplate.opsForValue().get(PAGE_COUNT_KEY);
-        long currentCount = countStr != null ? Long.parseLong(countStr) : 0;
-
-        if (currentCount >= maxPages) {
-            log.info("Page cap reached ({}/{}). Skipping enqueue for: {}", currentCount, maxPages, message.getUrl());
-            return false;
+    /** Queues messages for the workers. */
+    public void publish(List<CrawlMessage> messages) {
+        if (!messages.isEmpty()) {
+            send(exchangeName, routingKey, messages);
         }
-
-        rabbitTemplate.convertAndSend(exchangeName, routingKey, message);
-        log.debug("Published to crawl-queue: {}", message.getUrl());
-        return true;
     }
 
-    /**
-     * Publishes a seed message without checking the page cap (seeds always go through).
-     */
-    public void publishSeed(CrawlMessage message) {
-        rabbitTemplate.convertAndSend(exchangeName, routingKey, message);
-        log.info("Published seed URL to crawl-queue: {}", message.getUrl());
+    /** Parks a message in the retry queue, which returns it to the workers after a delay. */
+    public void publishForRetry(CrawlMessage message) {
+        // "" is RabbitMQ's default exchange, which routes by queue name
+        send("", retryQueue, List.of(message));
+    }
+
+    /** Sets a message aside for inspection after it has failed too many times. */
+    public void publishToDeadLetterQueue(CrawlMessage message) {
+        send("", deadLetterQueue, List.of(message));
+    }
+
+    private void send(String exchange, String key, List<CrawlMessage> messages) {
+        rabbitTemplate.invoke(operations -> {
+            messages.forEach(message -> operations.convertAndSend(exchange, key, message));
+            operations.waitForConfirmsOrDie(CONFIRM_TIMEOUT_MS);
+            return null;
+        });
     }
 }

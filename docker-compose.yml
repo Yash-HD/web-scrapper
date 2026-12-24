@@ -3,12 +3,15 @@ services:
 
   rabbitmq:
     image: rabbitmq:3-management
+    hostname: rabbitmq  # RabbitMQ stores its data under the hostname, so it must not change
     ports:
       - "5672:5672"    # AMQP protocol
       - "15672:15672"  # Management UI (guest/guest)
     environment:
       RABBITMQ_DEFAULT_USER: guest
       RABBITMQ_DEFAULT_PASS: guest
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 10s
@@ -29,8 +32,11 @@ services:
 
   redis:
     image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]  # crawl progress survives a restart
     ports:
       - "6379:6379"
+    volumes:
+      - redis-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -45,7 +51,7 @@ services:
       - "8080:8080"
     environment:
       SPRING_PROFILES_ACTIVE: api
-      SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/webcrawler
+      SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/webcrawler?serverSelectionTimeoutMS=5000
       SPRING_DATA_REDIS_HOST: redis
       SPRING_RABBITMQ_HOST: rabbitmq
     depends_on:
@@ -58,9 +64,10 @@ services:
 
   worker-1:
     build: .
+    hostname: worker-1  # shown in logs and on the dashboard
     environment:
       SPRING_PROFILES_ACTIVE: worker
-      SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/webcrawler
+      SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/webcrawler?serverSelectionTimeoutMS=5000
       SPRING_DATA_REDIS_HOST: redis
       SPRING_RABBITMQ_HOST: rabbitmq
     depends_on:
@@ -73,9 +80,10 @@ services:
 
   worker-2:
     build: .
+    hostname: worker-2  # shown in logs and on the dashboard
     environment:
       SPRING_PROFILES_ACTIVE: worker
-      SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/webcrawler
+      SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/webcrawler?serverSelectionTimeoutMS=5000
       SPRING_DATA_REDIS_HOST: redis
       SPRING_RABBITMQ_HOST: rabbitmq
     depends_on:
@@ -88,9 +96,10 @@ services:
 
   worker-3:
     build: .
+    hostname: worker-3  # shown in logs and on the dashboard
     environment:
       SPRING_PROFILES_ACTIVE: worker
-      SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/webcrawler
+      SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/webcrawler?serverSelectionTimeoutMS=5000
       SPRING_DATA_REDIS_HOST: redis
       SPRING_RABBITMQ_HOST: rabbitmq
     depends_on:
@@ -103,3 +112,5 @@ services:
 
 volumes:
   mongo-data:
+  rabbitmq-data:
+  redis-data:

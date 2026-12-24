@@ -4,6 +4,7 @@ import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;
 import org.springframework.amqp.core.DirectExchange;
 import org.springframework.amqp.core.Queue;
+import org.springframework.amqp.core.QueueBuilder;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.amqp.support.converter.Jackson2JsonMessageConverter;
@@ -16,8 +17,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
 /**
- * RabbitMQ infrastructure: declares the crawl queue, exchange, binding,
- * and configures Jackson JSON message converter so CrawlMessage objects
+ * RabbitMQ infrastructure. Three durable queues:
+ *
+ * crawl-queue:             URLs waiting for a worker.
+ * crawl-retry-queue:       URLs to try again. Nothing consumes it; each message expires after a
+ *                          delay and RabbitMQ then routes it back to crawl-queue.
+ * crawl-dead-letter-queue: messages that failed too often or could not be read, kept for inspection.
+ *
+ * Also configures Jackson JSON message converter so CrawlMessage objects
  * are automatically serialized/deserialized.
  */
 @Configuration
@@ -25,6 +32,15 @@ public class RabbitMQConfig {
 
     @Value("${messaging.queue-name}")
     private String queueName;
+
+    @Value("${messaging.retry-queue-name}")
+    private String retryQueueName;
+
+    @Value("${messaging.dead-letter-queue-name}")
+    private String deadLetterQueueName;
+
+    @Value("${messaging.retry-delay-ms}")
+    private int retryDelayMs;
 
     @Value("${messaging.exchange-name}")
     private String exchangeName;
@@ -34,8 +50,25 @@ public class RabbitMQConfig {
 
     @Bean
     public Queue crawlQueue() {
-        // durable=true so messages survive broker restart
-        return new Queue(queueName, true);
+        // durable so messages survive a broker restart; rejected messages go to the dead-letter queue
+        return QueueBuilder.durable(queueName)
+                .deadLetterExchange("")
+                .deadLetterRoutingKey(deadLetterQueueName)
+                .build();
+    }
+
+    @Bean
+    public Queue retryQueue() {
+        return QueueBuilder.durable(retryQueueName)
+                .ttl(retryDelayMs)
+                .deadLetterExchange(exchangeName)
+                .deadLetterRoutingKey(routingKey)
+                .build();
+    }
+
+    @Bean
+    public Queue deadLetterQueue() {
+        return QueueBuilder.durable(deadLetterQueueName).build();
     }
 
     @Bean

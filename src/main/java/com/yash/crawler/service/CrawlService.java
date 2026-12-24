@@ -1,177 +1,168 @@
 package com.yash.crawler.service;
 
 import com.yash.crawler.messaging.CrawlMessagePublisher;
+import com.yash.crawler.model.CrawlConfig;
 import com.yash.crawler.model.CrawlMessage;
 import com.yash.crawler.model.Page;
-import com.yash.crawler.repository.PageRepository;
+import com.yash.crawler.repository.PageStore;
+import com.yash.crawler.service.CrawlSessionService.Outcome;
+import com.yash.crawler.service.DeduplicationService.Claim;
 import com.yash.crawler.util.UrlNormalizer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
 
 /**
- * Orchestrates the full crawl pipeline for a single URL:
+ * Orchestrates the crawl pipeline for a single URL:
  *
- * 1. Dedup check (local + Redis) → skip if already seen
- * 2. Depth check → skip if beyond maxDepth
- * 3. Domain check → skip if not in allowedDomains
- * 4. Page cap check (Redis INCR) → skip if cap reached
- * 5. Rate limit → wait if domain is throttled
- * 6. Fetch page via Jsoup → extract title, content, links
- * 7. Save Page document to MongoDB
- * 8. Enqueue outbound links back to crawl-queue (with depth + 1)
+ * 1. Drop the URL if its crawl was stopped or has expired
+ * 2. Claim the URL (dedup) so no other worker processes it at the same time
+ * 3. Check depth, domain and page cap
+ * 4. Wait for the domain's rate limit
+ * 5. Fetch the page
+ * 6. Save it to MongoDB
+ * 7. Queue its links
+ * 8. Mark the URL as done
  *
- * This class is the heart of the worker — every step above is a deliberate
- * design decision with failure-mode implications (see PRD Section 5).
+ * The order of 6, 7 and 8 matters. A URL is only marked done once its page and links are safe,
+ * so a crash at any point leaves it unfinished and another worker repeats it. Every step can be
+ * repeated without creating duplicates.
  */
 @Service
 public class CrawlService {
 
     private static final Logger log = LoggerFactory.getLogger(CrawlService.class);
-    private static final String PAGE_COUNT_KEY = "count:totalPages";
+
+    public enum Result {
+        /** Nothing more to do for this message. */
+        FINISHED,
+        /** The URL can't be processed right now. Deliver the message again later. */
+        RETRY_LATER
+    }
 
     private final DeduplicationService deduplicationService;
     private final PageFetcherService pageFetcherService;
     private final RateLimiterService rateLimiterService;
-    private final CrawlConfigHolder crawlConfigHolder;
+    private final CrawlSessionService sessionService;
     private final CrawlMessagePublisher messagePublisher;
-    private final PageRepository pageRepository;
-    private final StringRedisTemplate redisTemplate;
+    private final PageStore pageStore;
+    private final WorkerIdentity workerIdentity;
 
     public CrawlService(DeduplicationService deduplicationService,
                         PageFetcherService pageFetcherService,
                         RateLimiterService rateLimiterService,
-                        CrawlConfigHolder crawlConfigHolder,
+                        CrawlSessionService sessionService,
                         CrawlMessagePublisher messagePublisher,
-                        PageRepository pageRepository,
-                        StringRedisTemplate redisTemplate) {
+                        PageStore pageStore,
+                        WorkerIdentity workerIdentity) {
         this.deduplicationService = deduplicationService;
         this.pageFetcherService = pageFetcherService;
         this.rateLimiterService = rateLimiterService;
-        this.crawlConfigHolder = crawlConfigHolder;
+        this.sessionService = sessionService;
         this.messagePublisher = messagePublisher;
-        this.pageRepository = pageRepository;
-        this.redisTemplate = redisTemplate;
+        this.pageStore = pageStore;
+        this.workerIdentity = workerIdentity;
     }
 
     /**
-     * Processes a single crawl job from the queue.
-     * This is the method called by the CrawlMessageConsumer for each message.
+     * Processes one crawl job from the queue.
+     *
+     * @param redelivered true if this message may have been partly processed before
      */
-    public void processCrawlJob(CrawlMessage message) {
+    public Result processCrawlJob(CrawlMessage message, boolean redelivered) throws InterruptedException {
+        String crawlId = message.getCrawlId();
         String url = UrlNormalizer.normalize(message.getUrl());
-        int depth = message.getDepth();
-        String workerId = getWorkerId();
 
-        log.info("[{}] Processing: url={}, depth={}", workerId, url, depth);
-
-        // Step 1: Dedup check
-        if (deduplicationService.isAlreadySeen(url)) {
-            log.info("[{}] Skipping (already seen): {}", workerId, url);
-            return;
+        Optional<CrawlConfig> config = crawlId == null ? Optional.empty() : sessionService.findConfig(crawlId);
+        if (config.isEmpty()) {
+            log.info("Dropping message for unknown or expired crawl {}: {}", crawlId, url);
+            return Result.FINISHED;
+        }
+        if (sessionService.isStopped(crawlId)) {
+            sessionService.finishWithoutPage(crawlId, url, Outcome.SKIPPED);
+            return Result.FINISHED;
         }
 
-        // Step 2: Depth check
-        int maxDepth = crawlConfigHolder.getMaxDepth();
-        if (depth > maxDepth) {
-            log.info("[{}] Skipping (depth {} > maxDepth {}): {}", workerId, depth, maxDepth, url);
-            return;
+        String token = UUID.randomUUID().toString();
+        Claim claim = deduplicationService.claim(crawlId, url, token);
+        if (claim == Claim.DONE) {
+            log.debug("Skipping (already done): {}", url);
+            return Result.FINISHED;
         }
-
-        // Step 3: Domain check
-        String domain = UrlNormalizer.extractDomain(url);
-        List<String> allowedDomains = crawlConfigHolder.getAllowedDomains();
-        if (allowedDomains != null && !allowedDomains.isEmpty() && !allowedDomains.contains(domain)) {
-            log.info("[{}] Skipping (domain '{}' not in allowedDomains): {}", workerId, domain, url);
-            return;
+        if (claim == Claim.BUSY) {
+            log.debug("Another worker holds {}, checking again later", url);
+            return Result.RETRY_LATER;
         }
-
-        // Step 4: Page cap check
-        int maxPages = crawlConfigHolder.getMaxPages();
-        Long pageCount = redisTemplate.opsForValue().increment(PAGE_COUNT_KEY);
-        if (pageCount != null && pageCount > maxPages) {
-            log.info("[{}] Page cap reached ({}/{}). Skipping: {}", workerId, pageCount, maxPages, url);
-            // Decrement since we're not actually processing this page
-            redisTemplate.opsForValue().decrement(PAGE_COUNT_KEY);
-            return;
-        }
-
-        // Step 5: Rate limit
-        rateLimiterService.acquirePermit(domain);
-
-        // Step 6: Fetch the page
-        PageFetcherService.FetchResult fetchResult;
-        try {
-            fetchResult = pageFetcherService.fetch(url);
-        } catch (IOException e) {
-            log.error("[{}] Failed to fetch (all retries exhausted): {} — {}", workerId, url, e.getMessage());
-            // Decrement page count since we didn't actually index this page
-            redisTemplate.opsForValue().decrement(PAGE_COUNT_KEY);
-            return;
-        }
-
-        // Step 7: Save to MongoDB
-        String urlHash = UrlNormalizer.hash(url);
-        Page page = new Page(
-                url,
-                urlHash,
-                fetchResult.title(),
-                fetchResult.textContent(),
-                domain,
-                depth,
-                Instant.now(),
-                fetchResult.outboundLinks().size()
-        );
 
         try {
-            pageRepository.save(page);
-            log.info("[{}] Saved page: {} (title='{}', links={})",
-                    workerId, url, fetchResult.title(), fetchResult.outboundLinks().size());
-        } catch (Exception e) {
-            // Duplicate key exception is expected and safe (belt-and-suspenders with dedup)
-            if (e.getMessage() != null && e.getMessage().contains("duplicate key")) {
-                log.info("[{}] Duplicate page in MongoDB (dedup race, safe to ignore): {}", workerId, url);
-            } else {
-                log.error("[{}] Failed to save page: {} — {}", workerId, url, e.getMessage(), e);
-            }
-            return;
-        }
-
-        // Step 8: Enqueue outbound links (only if not at max depth)
-        if (depth < maxDepth) {
-            int enqueued = 0;
-            for (String link : fetchResult.outboundLinks()) {
-                String normalizedLink = UrlNormalizer.normalize(link);
-                String linkDomain = UrlNormalizer.extractDomain(normalizedLink);
-
-                // Domain filter for outbound links
-                if (allowedDomains != null && !allowedDomains.isEmpty() && !allowedDomains.contains(linkDomain)) {
-                    continue;
-                }
-
-                CrawlMessage childMessage = new CrawlMessage(normalizedLink, depth + 1, url);
-                if (messagePublisher.publish(childMessage, maxPages)) {
-                    enqueued++;
-                }
-            }
-            log.info("[{}] Enqueued {} child links from: {}", workerId, enqueued, url);
+            return crawl(crawlId, config.get(), url, message.getDepth(), redelivered);
+        } finally {
+            deduplicationService.release(crawlId, url, token);
         }
     }
 
-    /**
-     * Returns a short worker identifier for logging.
-     * Uses hostname or a random ID to distinguish workers in logs.
-     */
-    private String getWorkerId() {
-        try {
-            return java.net.InetAddress.getLocalHost().getHostName();
-        } catch (Exception e) {
-            return "worker-" + ProcessHandle.current().pid();
+    private Result crawl(String crawlId, CrawlConfig config, String url, int depth, boolean redelivered)
+            throws InterruptedException {
+        String domain = UrlNormalizer.extractDomain(url);
+
+        if (depth > config.getMaxDepth() || !config.allowsDomain(domain)) {
+            log.info("Skipping (outside crawl limits): {}", url);
+            sessionService.finishWithoutPage(crawlId, url, Outcome.SKIPPED);
+            return Result.FINISHED;
         }
+        if (!sessionService.reservePage(crawlId, url, config.getMaxPages())) {
+            log.debug("Skipping (page cap reached): {}", url);
+            sessionService.finishWithoutPage(crawlId, url, Outcome.SKIPPED);
+            return Result.FINISHED;
+        }
+        if (!rateLimiterService.acquirePermit(domain)) {
+            log.info("Rate limit for {} is busy, retrying later: {}", domain, url);
+            return Result.RETRY_LATER;
+        }
+
+        PageFetcherService.FetchResult fetched;
+        try {
+            fetched = pageFetcherService.fetch(url);
+        } catch (IOException e) {
+            log.warn("Could not fetch {}: {}", url, e.getMessage());
+            sessionService.finishWithoutPage(crawlId, url, Outcome.FAILED);
+            return Result.FINISHED;
+        }
+
+        Page page = new Page(url, UrlNormalizer.hash(url), fetched.title(), fetched.textContent(),
+                domain, depth, Instant.now(), fetched.outboundLinks().size());
+        pageStore.saveOrReplace(page);
+
+        int queued = depth < config.getMaxDepth()
+                ? queueLinks(crawlId, config, url, depth, fetched.outboundLinks(), redelivered)
+                : 0;
+
+        sessionService.finishIndexed(crawlId, page, workerIdentity.id());
+        log.info("Indexed {} (depth={}, title='{}', queued {} links)", url, depth, fetched.title(), queued);
+        return Result.FINISHED;
+    }
+
+    private int queueLinks(String crawlId, CrawlConfig config, String parentUrl, int parentDepth,
+                           List<String> links, boolean redelivered) {
+        if (sessionService.isCapReached(crawlId, config.getMaxPages())) {
+            return 0;
+        }
+        List<String> candidates = links.stream()
+                .map(UrlNormalizer::normalize)
+                .filter(link -> config.allowsDomain(UrlNormalizer.extractDomain(link)))
+                .distinct()
+                .toList();
+
+        List<CrawlMessage> messages = sessionService.addPending(crawlId, candidates, redelivered).stream()
+                .map(link -> new CrawlMessage(crawlId, link, parentDepth + 1, parentUrl))
+                .toList();
+        messagePublisher.publish(messages);
+        return messages.size();
     }
 }

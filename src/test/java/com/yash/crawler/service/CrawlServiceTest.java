@@ -3,159 +3,191 @@ package com.yash.crawler.service;
 import com.yash.crawler.messaging.CrawlMessagePublisher;
 import com.yash.crawler.model.CrawlConfig;
 import com.yash.crawler.model.CrawlMessage;
-import com.yash.crawler.repository.PageRepository;
+import com.yash.crawler.model.Page;
+import com.yash.crawler.repository.PageStore;
+import com.yash.crawler.service.CrawlService.Result;
+import com.yash.crawler.service.CrawlSessionService.Outcome;
+import com.yash.crawler.service.DeduplicationService.Claim;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.ValueOperations;
 
+import java.io.IOException;
 import java.util.List;
+import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 /**
- * Tests for the CrawlService orchestration logic.
- * Verifies depth limits, domain filtering, page caps, and dedup interaction.
+ * Tests for the crawl pipeline: limits, retries, and the order of steps that makes it crash-safe.
  */
 @ExtendWith(MockitoExtension.class)
 class CrawlServiceTest {
 
-    @Mock private DeduplicationService deduplicationService;
-    @Mock private PageFetcherService pageFetcherService;
-    @Mock private RateLimiterService rateLimiterService;
-    @Mock private CrawlConfigHolder crawlConfigHolder;
-    @Mock private CrawlMessagePublisher messagePublisher;
-    @Mock private PageRepository pageRepository;
-    @Mock private StringRedisTemplate redisTemplate;
-    @Mock private ValueOperations<String, String> valueOps;
+    private static final String CRAWL = "crawl1";
+    private static final String URL = "https://example.com/start";
+
+    @Mock
+    private DeduplicationService deduplicationService;
+    @Mock
+    private PageFetcherService pageFetcherService;
+    @Mock
+    private RateLimiterService rateLimiterService;
+    @Mock
+    private CrawlSessionService sessionService;
+    @Mock
+    private CrawlMessagePublisher messagePublisher;
+    @Mock
+    private PageStore pageStore;
 
     private CrawlService crawlService;
 
     @BeforeEach
-    void setUp() {
-        lenient().when(redisTemplate.opsForValue()).thenReturn(valueOps);
-        crawlService = new CrawlService(
-                deduplicationService,
-                pageFetcherService,
-                rateLimiterService,
-                crawlConfigHolder,
-                messagePublisher,
-                pageRepository,
-                redisTemplate
-        );
+    void setUp() throws Exception {
+        crawlService = new CrawlService(deduplicationService, pageFetcherService, rateLimiterService,
+                sessionService, messagePublisher, pageStore, new WorkerIdentity());
+
+        CrawlConfig config = new CrawlConfig(List.of(URL), 2, List.of("example.com"), 100);
+        lenient().when(sessionService.findConfig(CRAWL)).thenReturn(Optional.of(config));
+        lenient().when(deduplicationService.claim(eq(CRAWL), anyString(), anyString())).thenReturn(Claim.CLAIMED);
+        lenient().when(sessionService.reservePage(eq(CRAWL), anyString(), eq(100))).thenReturn(true);
+        lenient().when(rateLimiterService.acquirePermit("example.com")).thenReturn(true);
+        lenient().when(sessionService.addPending(eq(CRAWL), anyList(), anyBoolean()))
+                .thenAnswer(call -> call.getArgument(1));
     }
 
     @Test
-    @DisplayName("Already-seen URL is skipped without fetching")
-    void alreadySeenUrlIsSkipped() {
-        when(deduplicationService.isAlreadySeen(anyString())).thenReturn(true);
+    @DisplayName("A finished URL is skipped without fetching")
+    void doneUrlIsSkipped() throws Exception {
+        when(deduplicationService.claim(eq(CRAWL), anyString(), anyString())).thenReturn(Claim.DONE);
 
-        CrawlMessage message = new CrawlMessage("https://example.com/seen", 0, null);
-        crawlService.processCrawlJob(message);
+        assertEquals(Result.FINISHED, process(URL, 0));
 
-        // Should never reach the fetcher
-        verifyNoInteractions(pageFetcherService);
-        verifyNoInteractions(pageRepository);
+        verifyNoInteractions(pageFetcherService, pageStore);
+    }
+
+    @Test
+    @DisplayName("A URL held by another worker is retried later, not dropped")
+    void busyUrlIsRetriedLater() throws Exception {
+        when(deduplicationService.claim(eq(CRAWL), anyString(), anyString())).thenReturn(Claim.BUSY);
+
+        assertEquals(Result.RETRY_LATER, process(URL, 0));
+
+        verifyNoInteractions(pageFetcherService, pageStore);
+        verify(sessionService, never()).finishWithoutPage(any(), any(), any());
     }
 
     @Test
     @DisplayName("URL beyond maxDepth is skipped")
-    void depthLimitEnforced() {
-        when(deduplicationService.isAlreadySeen(anyString())).thenReturn(false);
-        when(crawlConfigHolder.getMaxDepth()).thenReturn(2);
-
-        CrawlMessage message = new CrawlMessage("https://example.com/deep", 3, null);
-        crawlService.processCrawlJob(message);
+    void depthLimitEnforced() throws Exception {
+        assertEquals(Result.FINISHED, process(URL, 3));
 
         verifyNoInteractions(pageFetcherService);
+        verify(sessionService).finishWithoutPage(CRAWL, URL, Outcome.SKIPPED);
     }
 
     @Test
     @DisplayName("URL with domain not in allowedDomains is skipped")
-    void domainFilterEnforced() {
-        when(deduplicationService.isAlreadySeen(anyString())).thenReturn(false);
-        when(crawlConfigHolder.getMaxDepth()).thenReturn(5);
-        when(crawlConfigHolder.getAllowedDomains()).thenReturn(List.of("en.wikipedia.org"));
-
-        CrawlMessage message = new CrawlMessage("https://evil.com/page", 0, null);
-        crawlService.processCrawlJob(message);
+    void domainFilterEnforced() throws Exception {
+        assertEquals(Result.FINISHED, process("https://evil.com/page", 0));
 
         verifyNoInteractions(pageFetcherService);
     }
 
     @Test
-    @DisplayName("URL is skipped when page cap is reached")
-    void pageCapEnforced() {
-        when(deduplicationService.isAlreadySeen(anyString())).thenReturn(false);
-        when(crawlConfigHolder.getMaxDepth()).thenReturn(5);
-        when(crawlConfigHolder.getAllowedDomains()).thenReturn(List.of("example.com"));
-        when(crawlConfigHolder.getMaxPages()).thenReturn(100);
-        when(valueOps.increment(anyString())).thenReturn(101L); // Over the cap
+    @DisplayName("URL is skipped when every page slot is taken")
+    void pageCapEnforced() throws Exception {
+        when(sessionService.reservePage(eq(CRAWL), anyString(), eq(100))).thenReturn(false);
 
-        CrawlMessage message = new CrawlMessage("https://example.com/over-cap", 0, null);
-        crawlService.processCrawlJob(message);
+        assertEquals(Result.FINISHED, process(URL, 0));
 
         verifyNoInteractions(pageFetcherService);
-        // Should decrement the counter back since we didn't process
-        verify(valueOps).decrement(anyString());
+        verify(sessionService).finishWithoutPage(CRAWL, URL, Outcome.SKIPPED);
     }
 
     @Test
-    @DisplayName("Successful crawl saves page to MongoDB and enqueues child links")
-    void successfulCrawlSavesAndEnqueues() throws Exception {
-        when(deduplicationService.isAlreadySeen(anyString())).thenReturn(false);
-        when(crawlConfigHolder.getMaxDepth()).thenReturn(3);
-        when(crawlConfigHolder.getAllowedDomains()).thenReturn(List.of("example.com"));
-        when(crawlConfigHolder.getMaxPages()).thenReturn(1000);
-        when(valueOps.increment(anyString())).thenReturn(1L); // Under the cap
+    @DisplayName("No request is sent when the rate limiter refuses a permit")
+    void rateLimitIsNeverBypassed() throws Exception {
+        when(rateLimiterService.acquirePermit("example.com")).thenReturn(false);
 
-        PageFetcherService.FetchResult fetchResult = new PageFetcherService.FetchResult(
-                "Example Page",
-                "Some page content here",
-                List.of("https://example.com/link1", "https://example.com/link2")
-        );
-        when(pageFetcherService.fetch(anyString())).thenReturn(fetchResult);
-        when(messagePublisher.publish(any(CrawlMessage.class), anyInt())).thenReturn(true);
+        assertEquals(Result.RETRY_LATER, process(URL, 0));
 
-        CrawlMessage message = new CrawlMessage("https://example.com/start", 0, null);
-        crawlService.processCrawlJob(message);
-
-        // Should save to MongoDB
-        verify(pageRepository).save(any());
-
-        // Should enqueue child links (2 links from fetchResult)
-        verify(messagePublisher, times(2)).publish(any(CrawlMessage.class), eq(1000));
+        verifyNoInteractions(pageFetcherService);
     }
 
     @Test
-    @DisplayName("Links at maxDepth are NOT enqueued (page itself is still fetched)")
-    void atMaxDepthNoChildrenEnqueued() throws Exception {
-        when(deduplicationService.isAlreadySeen(anyString())).thenReturn(false);
-        when(crawlConfigHolder.getMaxDepth()).thenReturn(2);
-        when(crawlConfigHolder.getAllowedDomains()).thenReturn(List.of("example.com"));
-        when(crawlConfigHolder.getMaxPages()).thenReturn(1000);
-        when(valueOps.increment(anyString())).thenReturn(1L);
+    @DisplayName("URLs of a stopped crawl are discarded")
+    void stoppedCrawlIsDiscarded() throws Exception {
+        when(sessionService.isStopped(CRAWL)).thenReturn(true);
 
-        PageFetcherService.FetchResult fetchResult = new PageFetcherService.FetchResult(
-                "Depth Limit Page",
-                "Content at max depth",
-                List.of("https://example.com/child1")
-        );
-        when(pageFetcherService.fetch(anyString())).thenReturn(fetchResult);
+        assertEquals(Result.FINISHED, process(URL, 0));
 
-        // depth=2, maxDepth=2 → page is fetched but children are NOT enqueued
-        CrawlMessage message = new CrawlMessage("https://example.com/at-limit", 2, null);
-        crawlService.processCrawlJob(message);
+        verifyNoInteractions(pageFetcherService, deduplicationService);
+    }
 
-        // Page should be saved
-        verify(pageRepository).save(any());
+    @Test
+    @DisplayName("Page is saved, then links are queued, and only then is the URL marked done")
+    void urlIsMarkedDoneLast() throws Exception {
+        fetchReturnsLinks("https://example.com/a", "https://example.com/b", "https://other.com/c");
 
-        // But no child messages should be published
-        verify(messagePublisher, never()).publish(any(CrawlMessage.class), anyInt());
+        assertEquals(Result.FINISHED, process(URL, 0));
+
+        InOrder order = inOrder(pageStore, messagePublisher, sessionService);
+        order.verify(pageStore).saveOrReplace(any(Page.class));
+        order.verify(messagePublisher).publish(argThat(messages ->
+                messages.stream().map(CrawlMessage::getUrl).toList()
+                        .equals(List.of("https://example.com/a", "https://example.com/b"))
+                        && messages.stream().allMatch(m -> m.getDepth() == 1)));
+        order.verify(sessionService).finishIndexed(eq(CRAWL), any(Page.class), anyString());
+    }
+
+    @Test
+    @DisplayName("If a step fails, the URL is not marked done and its claim is released")
+    void failureLeavesUrlUnfinished() throws Exception {
+        fetchReturnsLinks();
+        doThrow(new IllegalStateException("boom")).when(pageStore).saveOrReplace(any());
+
+        assertThrows(IllegalStateException.class, () -> process(URL, 0));
+
+        verify(sessionService, never()).finishIndexed(any(), any(), any());
+        verify(deduplicationService).release(eq(CRAWL), eq(URL), anyString());
+    }
+
+    @Test
+    @DisplayName("A page that can't be fetched is marked as failed")
+    void fetchFailureIsRecorded() throws Exception {
+        when(pageFetcherService.fetch(URL)).thenThrow(new IOException("HTTP 404"));
+
+        assertEquals(Result.FINISHED, process(URL, 0));
+
+        verify(sessionService).finishWithoutPage(CRAWL, URL, Outcome.FAILED);
+        verifyNoInteractions(pageStore);
+    }
+
+    @Test
+    @DisplayName("Links at maxDepth are NOT queued (page itself is still fetched)")
+    void atMaxDepthNoLinksQueued() throws Exception {
+        fetchReturnsLinks("https://example.com/a");
+
+        assertEquals(Result.FINISHED, process(URL, 2));
+
+        verify(pageStore).saveOrReplace(any(Page.class));
+        verifyNoInteractions(messagePublisher);
+    }
+
+    private Result process(String url, int depth) throws InterruptedException {
+        return crawlService.processCrawlJob(new CrawlMessage(CRAWL, url, depth, null), false);
+    }
+
+    private void fetchReturnsLinks(String... links) throws IOException {
+        when(pageFetcherService.fetch(URL))
+                .thenReturn(new PageFetcherService.FetchResult("Title", "Content", List.of(links)));
     }
 }

@@ -5,7 +5,7 @@ spring:
   # MongoDB
   data:
     mongodb:
-      uri: mongodb://mongodb:27017/webcrawler
+      uri: mongodb://mongodb:27017/webcrawler?serverSelectionTimeoutMS=5000
     # Redis
     redis:
       host: redis
@@ -17,6 +17,7 @@ spring:
     port: 5672
     username: guest
     password: guest
+    publisher-confirm-type: simple  # wait for RabbitMQ to confirm it has a message
 
   # Jackson
   jackson:
@@ -25,6 +26,9 @@ spring:
 
 # Crawl defaults (can be overridden per crawl session via POST /crawl/start)
 crawler:
+  # How long a worker may hold a URL. If it dies, another worker takes over after this.
+  # Must be longer than the slowest page: rate-limit wait + all fetch attempts and backoffs.
+  claim-lease-ms: 60000
   defaults:
     max-depth: 2
     max-pages: 500
@@ -33,9 +37,13 @@ crawler:
     max-retries: 3
     rate-limit-per-domain: 5  # requests per second
 
-# RabbitMQ queue/exchange names
+# RabbitMQ queue/exchange names and retry policy
 messaging:
   queue-name: crawl-queue
+  retry-queue-name: crawl-retry-queue
+  dead-letter-queue-name: crawl-dead-letter-queue
+  retry-delay-ms: 5000
+  max-attempts: 5
   exchange-name: crawl-exchange
   routing-key: crawl
 
