@@ -39,7 +39,7 @@ class CrawlMessageConsumerTest {
     @BeforeEach
     void setUp() {
         consumer = new CrawlMessageConsumer(
-                crawlService, sessionService, publisher, null, new WorkerIdentity(), MAX_ATTEMPTS);
+                crawlService, sessionService, publisher, null, new WorkerIdentity("worker-1"), MAX_ATTEMPTS);
     }
 
     @Test

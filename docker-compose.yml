@@ -62,41 +62,20 @@ services:
       redis:
         condition: service_healthy
 
-  worker-1:
+  # Three workers by default. To run another number, even in the middle of a crawl:
+  #   docker compose up -d --scale worker=5
+  worker:
     build: .
-    hostname: worker-1  # shown in logs and on the dashboard
-    environment:
-      SPRING_PROFILES_ACTIVE: worker
-      SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/webcrawler?serverSelectionTimeoutMS=5000
-      SPRING_DATA_REDIS_HOST: redis
-      SPRING_RABBITMQ_HOST: rabbitmq
-    depends_on:
-      rabbitmq:
-        condition: service_healthy
-      mongodb:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-
-  worker-2:
-    build: .
-    hostname: worker-2  # shown in logs and on the dashboard
-    environment:
-      SPRING_PROFILES_ACTIVE: worker
-      SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/webcrawler?serverSelectionTimeoutMS=5000
-      SPRING_DATA_REDIS_HOST: redis
-      SPRING_RABBITMQ_HOST: rabbitmq
-    depends_on:
-      rabbitmq:
-        condition: service_healthy
-      mongodb:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-
-  worker-3:
-    build: .
-    hostname: worker-3  # shown in logs and on the dashboard
+    deploy:
+      replicas: 3
+    # Docker's DNS knows this container's name, such as web-crawler-worker-2. The worker shows it
+    # on the dashboard, so "docker kill <name>" stops exactly that worker.
+    entrypoint:
+      - sh
+      - -c
+      - |
+        export CRAWLER_WORKER_NAME=$$(nslookup $$(hostname -i) | sed -n 's/.*name = \([^.]*\).*/\1/p')
+        exec java -jar app.jar
     environment:
       SPRING_PROFILES_ACTIVE: worker
       SPRING_DATA_MONGODB_URI: mongodb://mongodb:27017/webcrawler?serverSelectionTimeoutMS=5000

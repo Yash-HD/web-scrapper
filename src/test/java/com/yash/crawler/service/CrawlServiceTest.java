@@ -52,7 +52,7 @@ class CrawlServiceTest {
     @BeforeEach
     void setUp() throws Exception {
         crawlService = new CrawlService(deduplicationService, pageFetcherService, rateLimiterService,
-                sessionService, messagePublisher, pageStore, new WorkerIdentity());
+                sessionService, messagePublisher, pageStore, new WorkerIdentity("worker-1"));
 
         CrawlConfig config = new CrawlConfig(List.of(URL), 2, List.of("example.com"), 100);
         lenient().when(sessionService.findConfig(CRAWL)).thenReturn(Optional.of(config));

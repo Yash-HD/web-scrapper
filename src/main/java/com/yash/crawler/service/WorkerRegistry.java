@@ -11,6 +11,7 @@ import java.util.Set;
 public class WorkerRegistry {
 
     private static final Duration OFFLINE_AFTER = Duration.ofSeconds(6);
+    private static final Duration FORGET_AFTER = Duration.ofDays(1);
 
     private final StringRedisTemplate redisTemplate;
 
@@ -19,7 +20,10 @@ public class WorkerRegistry {
     }
 
     public void heartbeat(String workerId) {
-        redisTemplate.opsForZSet().add(CrawlKeys.WORKER_HEARTBEATS, workerId, System.currentTimeMillis());
+        long now = System.currentTimeMillis();
+        redisTemplate.opsForZSet().add(CrawlKeys.WORKER_HEARTBEATS, workerId, now);
+        redisTemplate.opsForZSet().removeRangeByScore(
+                CrawlKeys.WORKER_HEARTBEATS, 0, now - FORGET_AFTER.toMillis());
     }
 
     public Set<String> onlineWorkers() {
